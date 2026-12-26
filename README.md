@@ -1,71 +1,107 @@
-# `taut-ci-env` — Prebuilt Multi-Arch CI Environments for `taut-lang`
+# `taut-ci-env` — Prebuilt Cross-OS CI Environments for `taut-lang`
 
-100% Pure-Taut-governed (`0` Python files) prebuilt Ubuntu 24.04 multi-arch (`linux/amd64` + `linux/arm64`) CI container images so `taut-lang/*` workflows drop environment setup from 3–5 minutes to `< 15s` and stay strictly under the `<= 10m` CI target.
+100% Pure-Taut-governed (`0` Python files) prebuilt CI environments across **all 3 OSes**:
+- **Linux (`linux/amd64` + `linux/arm64`)**: Multi-arch Ubuntu 24.04 GHCR container images (`ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0`) built strictly on Ubuntu runners (`build-images.yml`, zero macOS waste).
+- **macOS ARM64 (`aarch64-apple-darwin`) & Windows x86_64 (`x86_64-pc-windows-msvc`)**: Relocatable SHA-256-verified GitHub Release bundles (`v2026.12-taut0.8.0-kova1.4.0-lean4.36.0` + rolling `latest`), built ONLY on `v*` tags, weekly Monday 06:00 UTC schedule, or manual `workflow_dispatch` (`build-desktop-bundles.yml` — **never** on `pull_request` or routine `push: main`).
 
-## What Is Baked Into `/opt/taut-ci-env/`
+Together with `taut-lang/taut-kit/.github/actions/setup-taut-kova`, `taut-lang/*` workflows drop environment setup from 3–5 minutes to `< 2s` (Linux container) / `< 10s` (macOS & Windows bundles) and stay well under the `<= 10m` CI target.
 
-All versions and SHA-256 checksums are pinned in [`versions.json`](versions.json) and continuously audited against [`docker/Dockerfile.ubuntu`](docker/Dockerfile.ubuntu) and [`.github/workflows/build-images.yml`](.github/workflows/build-images.yml) by the Pure-Taut validator (`tools/ci_env/main.taut`):
+## What Is Baked Into `taut-ci-env`
 
-| Component | Version / Pin | Install Location |
-|---|---|---|
-| Base OS | `ubuntu:24.04` (`linux/amd64`, `linux/arm64`) | `/` |
-| `taut` (`+ tautc`, `std/`) | `v0.8.0` (SHA-256 verified) | `/opt/taut-ci-env/bin/taut`, `/opt/taut-ci-env/share/taut/std` |
-| Pre-warmed `std_meta` | Pre-warmed during image build | `/opt/taut-ci-env/share/taut/std_meta` |
-| `kova` + `libkova.so` | `v1.4.0` (SHA-256 verified) | `/opt/taut-ci-env/bin/kova`, `/opt/taut-ci-env/lib/libkova.so` |
-| `taut-lean` | `nightly` @ `32a0cbb5f23f` (SHA-256 verified) | `/opt/taut-ci-env/bin/taut-lean` |
-| `lint_style` (`taut-kit`) | `0.7.0` @ `22521fc6dc84` (`--backend kova --opt O2`) | `/opt/taut-ci-env/bin/lint_style` |
-| Lean 4 (`elan`) | `leanprover/lean4:v4.36.0` | `/opt/taut-ci-env/elan/bin/{lean,lake}` |
-| SMT Solvers | `z3`, `cvc5` (where available on arch) | `/usr/bin/` |
-| Compilers & Linkers | `clang`, `llvm`, `lld`, `gcc`, `g++` | `/usr/bin/` |
-| Emulators & Dev Libs | `qemu-system-{aarch64,riscv64,x86}`, `qemu-user`, `libbz2-dev`, `zlib1g-dev`, `python3-dev`, `zstd` | `/usr/bin/`, `/usr/lib/` |
+All versions and SHA-256 checksums are pinned in [`versions.json`](versions.json) and continuously audited against [`docker/Dockerfile.ubuntu`](docker/Dockerfile.ubuntu), [`.github/workflows/build-images.yml`](.github/workflows/build-images.yml), and [`.github/workflows/build-desktop-bundles.yml`](.github/workflows/build-desktop-bundles.yml) by the Pure-Taut validator (`tools/ci_env/main.taut`):
 
-## Usage in GitHub Actions (Linux `amd64` & `arm64`)
+| Component | Version / Pin | Linux GHCR (`/opt/taut-ci-env`) | macOS ARM64 (`.tar.gz`) | Windows x86_64 (`.zip`) |
+|---|---|---|---|---|
+| `taut` (`+ tautc`, `std/`) | `v0.8.0` (SHA-256 verified) | `bin/taut`, `bin/tautc`, `share/taut/std` | `bin/taut`, `bin/tautc`, `share/taut/std` | `bin/taut.exe`, `bin/tautc.exe`, `share/taut/std` |
+| Pre-warmed `std_meta` | Pre-warmed at build time | `share/taut/std_meta` | `share/taut/std_meta` | `share/taut/std_meta` |
+| `kova` + shared lib | `v1.4.0` (SHA-256 verified) | `bin/kova`, `lib/libkova.so` | `bin/kova`, `lib/libkova.dylib` | `bin/kova.exe`, `lib/kova.dll` |
+| `taut-lean` | `nightly` @ `32a0cbb5f23f` | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean.exe` (pinned SHA + embedded `.tolean`) |
+| `lint_style` (`taut-kit`) | `0.8.0` @ `dc8625c4ee48` (`--backend kova --opt O2`) | `bin/lint_style` | `bin/lint_style` | `bin/lint_style.exe` |
+| SMT Solvers (`z3`) | `5.5.0` (desktop SHA-256 verified) | `/usr/bin/z3`, `cvc5` | `bin/z3` (`5.5.0`, standalone) | `bin/z3.exe` (`5.5.0` + runtime DLLs) |
+| Lean 4 (`elan`) | `leanprover/lean4:v4.36.0` | `elan/bin/{lean,lake}` | Optional via `install-lean: 'true'` | N/A |
+| Compilers, Linkers & QEMU | Ubuntu 24.04 apt | `clang`, `llvm`, `lld`, `gcc`, `g++`, `qemu-system-*`, `qemu-user`, `libbz2-dev`, `zlib1g-dev`, `python3-dev`, `zstd` | Apple Xcode CLI / runner | VS2022 LLVM / MSVC runner |
 
-Use the tagged image (or pin an immutable `@sha256:...` digest from the `image-manifest` workflow artifact) directly as a job `container:` and pair it with `actions/cache/restore@v4` + early `actions/cache/save@v4` checkpoints keyed on `/opt/taut-ci-env/share/taut/taut_cache_key`:
+## Usage in GitHub Actions (All 3 OSes via `setup-taut-kova`)
+
+### 1. Linux (`ubuntu-24.04` & `ubuntu-24.04-arm`) — Auto-Detected Container Fast-Path (`< 2s`, 0 Downloads)
+
+Set `container.image` to the multi-arch GHCR tag (or immutable `@sha256:...` digest). `setup-taut-kova` auto-detects `/opt/taut-ci-env/bin/taut` with zero network calls and exports all tool paths, `lint-style-bin`, `taut_cache_key`, and `used-ci-env: container`:
 
 ```yaml
 jobs:
-  verify-and-test:
+  linux-ci:
     runs-on: ubuntu-24.04 # or ubuntu-24.04-arm (same multi-arch image!)
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
       # For hermetic pinning, use: ghcr.io/taut-lang/taut-ci-env@sha256:<digest>
-    env:
-      TAUT_CACHE_DIR: /tmp/taut-cache
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read baked toolchain cache key
+      - name: Wire pre-baked taut-ci-env container (<2s, 0 network)
         id: tc
-        run: echo "key=$(cat /opt/taut-ci-env/share/taut/taut_cache_key)" >> "$GITHUB_OUTPUT"
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@<taut-kit-sha>
+        with:
+          require-libkova: 'true'
+          install-taut-lean: 'true'
 
       - name: Restore Taut incremental verification & object cache
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
-          path: /tmp/taut-cache
-          key: taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.key }}-${{ hashFiles('taut.toml', 'taut.lock') }}-${{ github.sha }}
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.taut_cache_key }}-${{ hashFiles('taut.toml', 'taut.lock') }}-${{ github.sha }}
           restore-keys: |
-            taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.key }}-${{ hashFiles('taut.toml', 'taut.lock') }}-
-            taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.key }}-
+            taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.taut_cache_key }}-${{ hashFiles('taut.toml', 'taut.lock') }}-
+            taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.taut_cache_key }}-
 
-      - name: Build & verify
+      - name: Verify, Lint & Build
         run: |
           taut check .
+          "${{ steps.tc.outputs.lint-style-bin }}" --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
           taut build cmd/app/main.taut --backend kova --opt O2 -o build/app
-
-      - name: Early cache checkpoint (preserve warmed TAUT_CACHE_DIR even if downstream tests fail)
-        if: steps.taut_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: /tmp/taut-cache
-          key: taut-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.tc.outputs.key }}-${{ hashFiles('taut.toml', 'taut.lock') }}-${{ github.sha }}
 ```
+
+### 2. macOS ARM64 (`macos-latest`) & Windows x86_64 (`windows-2025`) — 1-Shot Desktop Prebuilt Bundle (`ci-env-tag`)
+
+Pass `ci-env-tag` (either rolling `'latest'` or pinned `'v2026.12-taut0.8.0-kova1.4.0-lean4.36.0'`) to `setup-taut-kova`. It downloads the single SHA-256-verified archive from `taut-lang/taut-ci-env` Releases (cached across runs via `actions/cache`), wires `taut`, `tautc`, `kova`, `libkova`/`kova.dll`, `taut-lean`, `lint_style`, `z3`, and pre-warmed `std_meta`, and falls back cleanly to per-tool installation if `ci-env-fallback: 'true'` (default):
+
+```yaml
+jobs:
+  desktop-ci:
+    strategy:
+      matrix:
+        os: [macos-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Taut + Kova + Z3 + lint_style (1-shot prebuilt desktop bundle)
+        id: tc
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@<taut-kit-sha>
+        with:
+          ci-env-tag: 'v2026.12-taut0.8.0-kova1.4.0-lean4.36.0' # or 'latest'
+          require-libkova: 'true'
+          install-taut-lean: 'true'
+
+      - name: Verify, Lint & Test
+        run: |
+          echo "used-ci-env=${{ steps.tc.outputs.used-ci-env }}"
+          taut check .
+          "${{ steps.tc.outputs.lint-style-bin }}" --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
+          taut test tests/ --backend kova
+```
+
+## Release Bundle Assets
+
+Each desktop release tag (e.g. `v2026.12-taut0.8.0-kova1.4.0-lean4.36.0` and rolling `latest`) publishes:
+- `taut-ci-env-<tag>-aarch64-apple-darwin.tar.gz`
+- `taut-ci-env-<tag>-x86_64-pc-windows-msvc.zip`
+- `SHA256SUMS.txt`
+- `bundle-manifest.json`
 
 ## Local Pure-Taut Validation Gates
 
-Zero Python is used anywhere in this repository. Validate `versions.json`, Dockerfile/workflow sync, and PUBLIC firewall compliance with Pure Taut:
+Zero Python is used anywhere in this repository. Validate `versions.json`, Dockerfile/workflow sync (including the zero-PR-waste policy on `build-desktop-bundles.yml`), and PUBLIC firewall compliance with Pure Taut:
 
 ```bash
 taut fmt --check tools

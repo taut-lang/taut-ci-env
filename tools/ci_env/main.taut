@@ -2,14 +2,18 @@
 //
 // Validates:
 //   1. `versions.json` schema, version tags, 40-hex commit SHAs, and 64-hex SHA-256 digests
+//      across Linux (amd64/arm64), macOS (arm64), and Windows (x86_64)
 //   2. 100% synchronization between `versions.json` and `docker/Dockerfile.ubuntu`
 //   3. `.github/workflows/build-images.yml` multi-arch, zero-macOS, PR-no-push & smoke invariants
-//   4. Zero `.py` files and zero PUBLIC firewall leaks across the repository
+//   4. `.github/workflows/build-desktop-bundles.yml` zero-PR-waste trigger policy (no `pull_request`
+//      or routine `push: branches`), fail-closed SHA-256 checks, and version sync
+//   5. Zero `.py` files and zero PUBLIC firewall leaks across the repository
 
 import std.encoding.json
 import std.os.args
 import std.os.fs
 import std.os.io
+import std.text
 
 pub pure fn is_lower_hex_str(s Text, want_len Int) Bool
     requires want_len > 0
@@ -49,22 +53,38 @@ pub pure fn is_semver_tag(s Text) Bool {
 }
 
 pub record ToolArchivePin {
-    pub version       Text
-    pub repo          Text
-    pub amd64_archive Text
-    pub amd64_sha256  Text
-    pub arm64_archive Text
-    pub arm64_sha256  Text
+    pub version             Text
+    pub repo                Text
+    pub amd64_archive       Text
+    pub amd64_sha256        Text
+    pub arm64_archive       Text
+    pub arm64_sha256        Text
+    pub macos_arm64_archive Text
+    pub macos_arm64_sha256  Text
+    pub windows_x64_archive Text
+    pub windows_x64_sha256  Text
 }
 
 pub record TautLeanPin {
-    pub release_tag   Text
-    pub commit_sha    Text
-    pub repo          Text
-    pub amd64_archive Text
-    pub amd64_sha256  Text
-    pub arm64_archive Text
-    pub arm64_sha256  Text
+    pub release_tag         Text
+    pub commit_sha          Text
+    pub repo                Text
+    pub amd64_archive       Text
+    pub amd64_sha256        Text
+    pub arm64_archive       Text
+    pub arm64_sha256        Text
+    pub macos_arm64_archive Text
+    pub macos_arm64_sha256  Text
+}
+
+pub record Z3Pin {
+    pub version             Text
+    pub release_tag         Text
+    pub repo                Text
+    pub macos_arm64_archive Text
+    pub macos_arm64_sha256  Text
+    pub windows_x64_archive Text
+    pub windows_x64_sha256  Text
 }
 
 pub record TautKitPin {
@@ -83,11 +103,14 @@ pub record EnvManifest {
     pub schema_version Int
     pub image_repo     Text
     pub image_tag      Text
+    pub bundle_repo    Text
+    pub bundle_tag     Text
     pub ubuntu_base    Text
     pub prefix         Text
     pub taut           ToolArchivePin
     pub kova           ToolArchivePin
     pub taut_lean      TautLeanPin
+    pub z3             Z3Pin
     pub taut_kit       TautKitPin
     pub lean           LeanPin
 }
@@ -125,14 +148,29 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
     let amd64_sha256 = require_nonempty_str(obj, "amd64_sha256", ctx)?
     let arm64_archive = require_nonempty_str(obj, "arm64_archive", ctx)?
     let arm64_sha256 = require_nonempty_str(obj, "arm64_sha256", ctx)?
+    let macos_arm64_archive = require_nonempty_str(obj, "macos_arm64_archive", ctx)?
+    let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", ctx)?
+    let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", ctx)?
+    let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", ctx)?
     if !is_lower_hex_str(amd64_sha256, 64) {
         return Err(f"{ctx}: amd64_sha256 must be 64 lowercase hex chars")
     }
     if !is_lower_hex_str(arm64_sha256, 64) {
         return Err(f"{ctx}: arm64_sha256 must be 64 lowercase hex chars")
     }
-    if !amd64_archive.contains(version) || !arm64_archive.contains(version) {
+    if !is_lower_hex_str(macos_arm64_sha256, 64) {
+        return Err(f"{ctx}: macos_arm64_sha256 must be 64 lowercase hex chars")
+    }
+    if !is_lower_hex_str(windows_x64_sha256, 64) {
+        return Err(f"{ctx}: windows_x64_sha256 must be 64 lowercase hex chars")
+    }
+    if !amd64_archive.contains(version) || !arm64_archive.contains(version)
+        || !macos_arm64_archive.contains(version) || !windows_x64_archive.contains(version)
+    {
         return Err(f"{ctx}: archive filenames must match version '{version}'")
+    }
+    if !windows_x64_archive.ends_with(".zip") {
+        return Err(f"{ctx}: windows_x64_archive '{windows_x64_archive}' must be a .zip archive")
     }
     Ok(ToolArchivePin {
             version,
@@ -141,7 +179,67 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
             amd64_sha256,
             arm64_archive,
             arm64_sha256,
+            macos_arm64_archive,
+            macos_arm64_sha256,
+            windows_x64_archive,
+            windows_x64_sha256,
     })
+}
+
+pure fn parse_z3_pin(obj json.JsonValue) Result[Z3Pin, Text] {
+    let version = require_nonempty_str(obj, "version", "z3")?
+    let release_tag = require_nonempty_str(obj, "release_tag", "z3")?
+    let repo = require_nonempty_str(obj, "repo", "z3")?
+    let macos_arm64_archive = require_nonempty_str(obj, "macos_arm64_archive", "z3")?
+    let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", "z3")?
+    let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", "z3")?
+    let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", "z3")?
+    if !is_lower_hex_str(macos_arm64_sha256, 64) {
+        return Err("z3: macos_arm64_sha256 must be 64 lowercase hex chars")
+    }
+    if !is_lower_hex_str(windows_x64_sha256, 64) {
+        return Err("z3: windows_x64_sha256 must be 64 lowercase hex chars")
+    }
+    if !release_tag.contains(version) || !macos_arm64_archive.contains(version)
+        || !windows_x64_archive.contains(version)
+    {
+        return Err(f"z3: release_tag and archives must match version '{version}'")
+    }
+    Ok(Z3Pin {
+            version,
+            release_tag,
+            repo,
+            macos_arm64_archive,
+            macos_arm64_sha256,
+            windows_x64_archive,
+            windows_x64_sha256,
+    })
+}
+
+pure fn extract_yaml_on_block(workflow Text) Text {
+    let lines = workflow.split("\n")
+    var in_on = false
+    let tb = text.TextBuilder.new()
+    for _, raw_line in lines {
+        let line = raw_line.trim_end()
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        if !in_on {
+            if line == "on:" || line.starts_with("on:") {
+                in_on = true
+                tb.push_line(line)
+            }
+            continue
+        }
+        let first = line.byte_at(0)
+        if first != 32 && first != 9 {
+            break
+        }
+        tb.push_line(line)
+    }
+    tb.finish()
 }
 
 impl EnvManifest {
@@ -166,6 +264,14 @@ impl EnvManifest {
             return Err(f"versions.json: image_repo '{image_repo}' must be under ghcr.io/taut-lang/")
         }
         let image_tag = require_nonempty_str(root, "image_tag", "versions.json")?
+        let bundle_repo = require_nonempty_str(root, "bundle_repo", "versions.json")?
+        if bundle_repo != "taut-lang/taut-ci-env" {
+            return Err(f"versions.json: bundle_repo must be 'taut-lang/taut-ci-env', got '{bundle_repo}'")
+        }
+        let bundle_tag = require_nonempty_str(root, "bundle_tag", "versions.json")?
+        if !bundle_tag.starts_with("v") || !bundle_tag.contains(image_tag) {
+            return Err(f"versions.json: bundle_tag '{bundle_tag}' must be 'v' + image_tag ('{image_tag}')")
+        }
         let ubuntu_base = require_nonempty_str(root, "ubuntu_base", "versions.json")?
         let prefix = require_nonempty_str(root, "prefix", "versions.json")?
         if prefix != "/opt/taut-ci-env" {
@@ -189,8 +295,12 @@ impl EnvManifest {
         let tl_amd64_sha = require_nonempty_str(tl_obj, "amd64_sha256", "taut_lean")?
         let tl_arm64_arc = require_nonempty_str(tl_obj, "arm64_archive", "taut_lean")?
         let tl_arm64_sha = require_nonempty_str(tl_obj, "arm64_sha256", "taut_lean")?
-        if !is_lower_hex_str(tl_amd64_sha, 64) || !is_lower_hex_str(tl_arm64_sha, 64) {
-            return Err("taut_lean: amd64_sha256 and arm64_sha256 must be 64 lowercase hex chars")
+        let tl_mac_arc = require_nonempty_str(tl_obj, "macos_arm64_archive", "taut_lean")?
+        let tl_mac_sha = require_nonempty_str(tl_obj, "macos_arm64_sha256", "taut_lean")?
+        if !is_lower_hex_str(tl_amd64_sha, 64) || !is_lower_hex_str(tl_arm64_sha, 64)
+            || !is_lower_hex_str(tl_mac_sha, 64)
+        {
+            return Err("taut_lean: amd64_sha256, arm64_sha256, and macos_arm64_sha256 must be 64 lowercase hex chars")
         }
         let taut_lean = TautLeanPin {
             release_tag = tl_tag,
@@ -200,7 +310,12 @@ impl EnvManifest {
             amd64_sha256 = tl_amd64_sha,
             arm64_archive = tl_arm64_arc,
             arm64_sha256 = tl_arm64_sha,
+            macos_arm64_archive = tl_mac_arc,
+            macos_arm64_sha256 = tl_mac_sha,
         }
+
+        let z3_obj = require_object(root, "z3", "versions.json")?
+        let z3 = parse_z3_pin(z3_obj)?
 
         let tk_obj = require_object(root, "taut_kit", "versions.json")?
         let tk_ver = require_nonempty_str(tk_obj, "version", "taut_kit")?
@@ -229,11 +344,14 @@ impl EnvManifest {
                 schema_version,
                 image_repo,
                 image_tag,
+                bundle_repo,
+                bundle_tag,
                 ubuntu_base,
                 prefix,
                 taut,
                 kova,
                 taut_lean,
+                z3,
                 taut_kit,
                 lean,
         })
@@ -311,6 +429,72 @@ impl EnvManifest {
         for _, needle in required {
             if !workflow.contains(needle) {
                 errs.push(f"Workflow sync failure: missing `{needle}`")
+            }
+        }
+        errs
+    }
+
+    pub pure fn check_desktop_workflow_sync(self, workflow Text) List[Text] {
+        var errs List[Text] = []
+        let on_block = extract_yaml_on_block(workflow)
+        if on_block.is_empty() {
+            errs.push("Desktop workflow violation: missing top-level `on:` trigger block")
+        }
+        if on_block.contains("pull_request") {
+            errs.push("Desktop workflow policy violation: `pull_request` triggers are forbidden on macOS/Windows bundles")
+        }
+        if on_block.contains("branches:") {
+            errs.push("Desktop workflow policy violation: routine `push: branches` triggers are forbidden on macOS/Windows bundles")
+        }
+        let raw_lines = workflow.split("\n")
+        for _, raw_line in raw_lines {
+            let trimmed = raw_line.trim()
+            if trimmed.starts_with("#") {
+                continue
+            }
+            if trimmed.starts_with("pull_request:") || trimmed.starts_with("pull_request_target:") {
+                errs.push("Desktop workflow policy violation: forbidden pull_request trigger detected")
+            }
+        }
+        let required_on = ["workflow_dispatch:", "schedule:", "tags:", "'v*'"]
+        for _, tok in required_on {
+            if !on_block.contains(tok) {
+                errs.push(f"Desktop workflow trigger sync failure: `on:` missing `{tok}`")
+            }
+        }
+
+        let required = [
+            "macos-latest",
+            "windows-2025",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+            "SHA256SUMS.txt",
+            "bundle-manifest.json",
+            "shasum -a 256",
+            "Get-FileHash",
+            "sha256sum -c",
+            "--prewarm-std-cache",
+            "taut_cache_key",
+            "libkova.dylib",
+            "kova.dll",
+            "lint_style",
+            "taut-lean",
+            "z3",
+            "gh release",
+            ".bundle_tag",
+            ".taut.macos_arm64_sha256",
+            ".taut.windows_x64_sha256",
+            ".kova.macos_arm64_sha256",
+            ".kova.windows_x64_sha256",
+            ".taut_lean.macos_arm64_sha256",
+            ".z3.macos_arm64_sha256",
+            ".z3.windows_x64_sha256",
+            ".taut_kit.commit_sha",
+            self.taut_kit.commit_sha,
+        ]
+        for _, needle in required {
+            if !workflow.contains(needle) {
+                errs.push(f"Desktop workflow sync failure: missing `{needle}`")
             }
         }
         errs
@@ -416,11 +600,26 @@ impl RepoValidator {
             }
         }
 
+        let desktop_wf_path = f"{self.root_dir}/.github/workflows/build-desktop-bundles.yml"
+        match fs.read(desktop_wf_path) {
+            Ok(dwf) => {
+                let dw_errs = manifest.check_desktop_workflow_sync(dwf)
+                for _, e in dw_errs {
+                    errs.push(e)
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{desktop_wf_path}`: {e.message()}")
+            }
+        }
+
         let readme_path = f"{self.root_dir}/README.md"
         match fs.read(readme_path) {
             Ok(rd) => {
-                if !rd.contains(manifest.image_repo) || !rd.contains(manifest.image_tag) {
-                    errs.push("README.md drift: missing pinned image_repo or image_tag")
+                if !rd.contains(manifest.image_repo) || !rd.contains(manifest.image_tag)
+                    || !rd.contains(manifest.bundle_tag)
+                {
+                    errs.push("README.md drift: missing pinned image_repo, image_tag, or bundle_tag")
                 }
             }
             Err(e) => {
@@ -430,7 +629,7 @@ impl RepoValidator {
 
         self.walk_and_audit(self.root_dir, errs)
 
-        if len(errs) > 0 {
+        if errs.len() > 0 {
             return Err(errs)
         }
         Ok(manifest)
@@ -441,8 +640,8 @@ pub fn main() Int {
     let argv = args.program_args()
     var root_dir = "."
     var i = 0
-    while i < len(argv) {
-        if argv[i] == "--root" && i + 1 < len(argv) {
+    while i < argv.len() {
+        if argv[i] == "--root" && i + 1 < argv.len() {
             root_dir = argv[i + 1]
             i += 2
         } else if argv[i] == "--help" || argv[i] == "-h" {
@@ -457,7 +656,7 @@ pub fn main() Int {
     match validator.validate_all() {
         Ok(m) => {
             io.println(
-                f"CI-ENV VALIDATION PASS: {m.image_repo}:{m.image_tag} (taut={m.taut.version}, kova={m.kova.version}, lean={m.lean.version}, 0 .py files, 0 firewall leaks)"
+                f"CI-ENV VALIDATION PASS: {m.image_repo}:{m.image_tag} + bundles:{m.bundle_tag} (taut={m.taut.version}, kova={m.kova.version}, z3={m.z3.version}, lint_style={m.taut_kit.version}, lean={m.lean.version}, 0 .py files, 0 firewall leaks)"
             )
             0
         }
@@ -465,7 +664,7 @@ pub fn main() Int {
             for _, msg in errs {
                 io.eprintln(f"ERROR: {msg}")
             }
-            io.eprintln(f"CI-ENV VALIDATION FAILED: {len(errs)} error(s)")
+            io.eprintln(f"CI-ENV VALIDATION FAILED: {errs.len()} error(s)")
             1
         }
     }

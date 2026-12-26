@@ -44,7 +44,7 @@ jobs:
 
       - name: Setup Taut & Kova Toolchain (taut-kit)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@22521fc6dc8417d45b6e54d55bbfda339b9972d3
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@dc8625c4ee480b72248f823da0a07254e0cea048
         with:
           require-libkova: 'true'
 
@@ -71,7 +71,7 @@ jobs:
       - name: Idiomatic Style Lint Gate (`lint_style` --strict --deny-warnings)
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="22521fc6dc8417d45b6e54d55bbfda339b9972d3"
+          TAUT_KIT_SHA="dc8625c4ee480b72248f823da0a07254e0cea048"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
