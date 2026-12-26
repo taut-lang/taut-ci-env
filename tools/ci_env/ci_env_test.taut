@@ -1,0 +1,87 @@
+// tools/ci_env/ci_env_test.taut — Pure-Taut Unit & Negative-Control Tests (Perceus live=0)
+
+import std.os.fs
+
+@test
+fn test_live_repo_validation_pass() {
+    let validator = RepoValidator.new(".")
+    match validator.validate_all() {
+        Ok(m) => {
+            assert m.schema_version == 1
+            assert m.image_repo == "ghcr.io/taut-lang/taut-ci-env"
+            assert m.prefix == "/opt/taut-ci-env"
+            assert m.taut.version == "v0.8.0"
+            assert m.kova.version == "v1.4.0"
+            assert m.lean.version == "4.36.0"
+            assert is_lower_hex_str(m.taut.amd64_sha256, 64)
+            assert is_lower_hex_str(m.taut.arm64_sha256, 64)
+            assert is_lower_hex_str(m.kova.amd64_sha256, 64)
+            assert is_lower_hex_str(m.kova.arm64_sha256, 64)
+            assert is_lower_hex_str(m.taut_lean.commit_sha, 40)
+            assert is_lower_hex_str(m.taut_kit.commit_sha, 40)
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+}
+
+@test
+fn test_negative_controls_digests_sync_workflow_and_firewall() {
+    // 1. Hex & semver tag validators reject malformed inputs
+    assert !is_lower_hex_str("deadbeef", 64)
+    assert !is_lower_hex_str("4DEAAD4F4ADE338A5D77393B6798E339063CD21964BDC97D926D6CC718DA051B", 64)
+    assert is_lower_hex_str("4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b", 64)
+    assert is_semver_tag("v0.8.0")
+    assert !is_semver_tag("0.8.0")
+    assert !is_semver_tag("v0.8")
+
+    // 2. Rejects tampered SHA-256 digest in versions.json
+    let Ok(raw_versions) = fs.read("versions.json") else {
+        assert false
+        return
+    }
+    let bad_sha = raw_versions.replace_all(
+        "4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b",
+        "not-a-valid-sha256",
+    )
+    match EnvManifest.parse(bad_sha) {
+        Ok(_) => {
+            assert false
+        }
+        Err(msg) => {
+            assert msg.contains("amd64_sha256")
+        }
+    }
+
+    // 3. Detects Dockerfile version drift
+    let Ok(manifest) = EnvManifest.parse(raw_versions) else {
+        assert false
+        return
+    }
+    let Ok(raw_df) = fs.read("docker/Dockerfile.ubuntu") else {
+        assert false
+        return
+    }
+    let drifted_df = raw_df.replace_all("ARG TAUT_VERSION=v0.8.0", "ARG TAUT_VERSION=v0.7.0")
+    let df_errs = manifest.check_dockerfile_sync(drifted_df)
+    assert len(df_errs) >= 1
+
+    // 4. Detects forbidden macOS runner in build-images.yml
+    let Ok(raw_wf) = fs.read(".github/workflows/build-images.yml") else {
+        assert false
+        return
+    }
+    let bad_wf = f"{raw_wf}\n# runner: macos-latest\n"
+    let wf_errs = manifest.check_workflow_sync(bad_wf)
+    assert len(wf_errs) >= 1
+
+    // 5. PUBLIC firewall detects local paths, private repo names, and tokens
+    let leak_home = "path=" ++ "/" ++ "Users/dev/secret"
+    assert scan_firewall_text("test.md", leak_home).is_some()
+    let leak_priv = "see taut-" ++ "comms/STRATEGY.md"
+    assert scan_firewall_text("test.md", leak_priv).is_some()
+    let leak_tok = "auth=" ++ "ghp" ++ "_0123456789abcdef"
+    assert scan_firewall_text("test.md", leak_tok).is_some()
+    assert scan_firewall_text("test.md", "ghcr.io/taut-lang/taut-ci-env:latest").is_none()
+}

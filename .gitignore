@@ -1,0 +1,4 @@
+build/
+.taut/
+*.log
+.DS_Store

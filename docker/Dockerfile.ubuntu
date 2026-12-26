@@ -1,0 +1,206 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch (linux/amd64 + linux/arm64) Prebuilt CI Environment for taut-lang/*
+# Pinned versions and SHA-256 digests are audited against `versions.json` by `tools/ci_env/main.taut`.
+
+ARG UBUNTU_BASE=ubuntu:24.04
+FROM ${UBUNTU_BASE}
+
+ARG TARGETARCH
+ARG TAUT_CI_ENV_PREFIX=/opt/taut-ci-env
+
+ARG TAUT_VERSION=v0.8.0
+ARG TAUT_SHA256_AMD64=4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b
+ARG TAUT_SHA256_ARM64=5b999fb35ef88a92de4d36dc69775364ab0c68e14f08ba4737d94bb8f2b4d8ff
+
+ARG KOVA_VERSION=v1.4.0
+ARG KOVA_SHA256_AMD64=b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47
+ARG KOVA_SHA256_ARM64=811f77d4ff93650aba308f795c8f4e0f56fc3c3b5c4f4ba4b57df7baf1a240d4
+
+ARG TAUT_LEAN_TAG=nightly
+ARG TAUT_LEAN_SHA=32a0cbb5f23f89060ccd8969bae1d82cc8685e31
+ARG TAUT_LEAN_SHA256_AMD64=867495d638b3a4715891dc5041fa8a71259f38e5d27d2218ecfa2896e6bbc033
+ARG TAUT_LEAN_SHA256_ARM64=2d6ff354854667a8622913c10a6b7d39918e7adb2869a2d36c47bef76f97a0bd
+
+ARG TAUT_KIT_SHA=22521fc6dc8417d45b6e54d55bbfda339b9972d3
+ARG LEAN_VERSION=leanprover/lean4:v4.36.0
+
+LABEL org.opencontainers.image.source="https://github.com/taut-lang/taut-ci-env"
+LABEL org.opencontainers.image.description="Prebuilt multi-arch Ubuntu 24.04 CI toolchain for taut-lang (taut, kova, taut-lean, lint_style, Lean 4, Z3, LLVM, QEMU, pre-warmed std_meta)"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TAUT_CI_ENV_PREFIX=${TAUT_CI_ENV_PREFIX}
+ENV ELAN_HOME=${TAUT_CI_ENV_PREFIX}/elan
+ENV TAUT_STD_DIR=${TAUT_CI_ENV_PREFIX}/share/taut/std
+ENV TAUT_STD_META_DIR=${TAUT_CI_ENV_PREFIX}/share/taut/std_meta
+ENV KOVA_BIN=${TAUT_CI_ENV_PREFIX}/bin/kova
+ENV KOVA_LIBKOVA=${TAUT_CI_ENV_PREFIX}/lib/libkova.so
+ENV TAUT_LIBKOVA=${TAUT_CI_ENV_PREFIX}/lib/libkova.so
+ENV TAUT_LEAN_BIN=${TAUT_CI_ENV_PREFIX}/bin/taut-lean
+ENV PATH=${TAUT_CI_ENV_PREFIX}/bin:${TAUT_CI_ENV_PREFIX}/elan/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# 1. Install base Ubuntu 24.04 solvers, compilers, QEMU targets, compression/dev libs & utilities.
+RUN set -euo pipefail \
+    && apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends \
+        z3 \
+        clang \
+        llvm \
+        lld \
+        gcc \
+        g++ \
+        qemu-system-aarch64 \
+        qemu-system-riscv64 \
+        qemu-system-x86 \
+        qemu-user \
+        libbz2-dev \
+        zlib1g-dev \
+        python3-dev \
+        curl \
+        git \
+        ca-certificates \
+        zstd \
+        xz-utils \
+        pkg-config \
+        make \
+    && if apt-cache show cvc5 >/dev/null 2>&1; then \
+        apt-get install -y -qq --no-install-recommends cvc5 || true; \
+       fi \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p "${TAUT_CI_ENV_PREFIX}/bin" "${TAUT_CI_ENV_PREFIX}/lib" "${TAUT_CI_ENV_PREFIX}/share/taut" "${ELAN_HOME}"
+
+# 2. Install elan + Lean 4 toolchain globally under /opt/taut-ci-env/elan.
+RUN set -euo pipefail \
+    && curl -fsSL --proto '=https' --proto-redir '=https' \
+        https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+        | sh -s -- -y --no-modify-path --default-toolchain "${LEAN_VERSION}" \
+    && chmod -R a+rX "${ELAN_HOME}" \
+    && "${ELAN_HOME}/bin/lean" --version
+
+# 3. Install SHA-256-verified taut, kova (+ libkova.so), and taut-lean into /opt/taut-ci-env/.
+RUN set -euo pipefail \
+    && case "${TARGETARCH}" in \
+        amd64) \
+            TRIPLE="x86_64-unknown-linux-gnu"; \
+            TAUT_SHA="${TAUT_SHA256_AMD64}"; \
+            KOVA_SHA="${KOVA_SHA256_AMD64}"; \
+            TL_SHA="${TAUT_LEAN_SHA256_AMD64}"; \
+            ;; \
+        arm64) \
+            TRIPLE="aarch64-unknown-linux-gnu"; \
+            TAUT_SHA="${TAUT_SHA256_ARM64}"; \
+            KOVA_SHA="${KOVA_SHA256_ARM64}"; \
+            TL_SHA="${TAUT_LEAN_SHA256_ARM64}"; \
+            ;; \
+        *) \
+            echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; \
+            exit 1; \
+            ;; \
+       esac \
+    && WORK="$(mktemp -d)" \
+    && trap 'rm -rf "${WORK}"' EXIT \
+    && resolve_or_verify_sha() { \
+        local base_url="$1" archive="$2" pinned_sha="$3" dest="$4"; \
+        local expected="$pinned_sha"; \
+        if [ -z "$expected" ]; then \
+            curl -fsSL --proto '=https' --proto-redir '=https' "${base_url}/SHA256SUMS.txt" -o "${WORK}/SHA256SUMS.txt"; \
+            expected="$(awk -v f="${archive}" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "${WORK}/SHA256SUMS.txt")"; \
+            if ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then \
+                echo "ERROR: fail-closed SHA-256 lookup failed for ${archive} at ${base_url}/SHA256SUMS.txt" >&2; \
+                exit 1; \
+            fi; \
+        fi; \
+        curl -fsSL --proto '=https' --proto-redir '=https' "${base_url}/${archive}" -o "${dest}"; \
+        printf '%s  %s\n' "${expected}" "${dest}" | sha256sum -c -; \
+       } \
+    && TAUT_ARC="taut-${TAUT_VERSION}-${TRIPLE}.tar.gz" \
+    && resolve_or_verify_sha "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}" "${TAUT_ARC}" "${TAUT_SHA}" "${WORK}/taut.tar.gz" \
+    && mkdir -p "${WORK}/taut" \
+    && tar -xzf "${WORK}/taut.tar.gz" -C "${WORK}/taut" \
+    && TAUT_BIN="$(find "${WORK}/taut" -type f -path '*/bin/taut' | head -n 1)" \
+    && TAUTC_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc' | head -n 1 || true)" \
+    && TAUTC_STAGE0_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc-stage0' | head -n 1 || true)" \
+    && STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1)" \
+    && test -n "${TAUT_BIN}" && test -n "${STD_SRC}" \
+    && cp "${TAUT_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/taut" \
+    && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/taut" \
+    && if [ -n "${TAUTC_BIN}" ]; then \
+        cp "${TAUTC_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc"; \
+        chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/tautc"; \
+        ln -sf tautc "${TAUT_CI_ENV_PREFIX}/bin/tautc-pure"; \
+       fi \
+    && if [ -n "${TAUTC_STAGE0_BIN}" ]; then \
+        cp "${TAUTC_STAGE0_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0"; \
+        chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0"; \
+       fi \
+    && cp -R "${STD_SRC}" "${TAUT_CI_ENV_PREFIX}/share/taut/std" \
+    && for sub in std_meta api targets skills packages; do \
+        FOUND_SUB="$(find "${WORK}/taut" -type d -path "*/share/taut/${sub}" | head -n 1 || true)"; \
+        if [ -n "${FOUND_SUB}" ]; then cp -R "${FOUND_SUB}" "${TAUT_CI_ENV_PREFIX}/share/taut/${sub}"; fi; \
+       done \
+    && KOVA_ARC="kova-${KOVA_VERSION}-${TRIPLE}.tar.gz" \
+    && resolve_or_verify_sha "https://github.com/taut-lang/kova/releases/download/${KOVA_VERSION}" "${KOVA_ARC}" "${KOVA_SHA}" "${WORK}/kova.tar.gz" \
+    && mkdir -p "${WORK}/kova" \
+    && tar -xzf "${WORK}/kova.tar.gz" -C "${WORK}/kova" \
+    && KOVA_BIN_SRC="$(find "${WORK}/kova" -type f -path '*/bin/kova' | head -n 1)" \
+    && LIBKOVA_SRC="$(find "${WORK}/kova" -type f -path '*/lib/libkova.so' | head -n 1)" \
+    && test -n "${KOVA_BIN_SRC}" && test -n "${LIBKOVA_SRC}" \
+    && cp "${KOVA_BIN_SRC}" "${TAUT_CI_ENV_PREFIX}/bin/kova" \
+    && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/kova" \
+    && cp "${LIBKOVA_SRC}" "${TAUT_CI_ENV_PREFIX}/lib/libkova.so" \
+    && chmod 0755 "${TAUT_CI_ENV_PREFIX}/lib/libkova.so" \
+    && TL_ARC="taut-lean-${TAUT_LEAN_TAG}-${TRIPLE}.tar.gz" \
+    && resolve_or_verify_sha "https://github.com/taut-lang/taut-lean/releases/download/${TAUT_LEAN_TAG}" "${TL_ARC}" "${TL_SHA}" "${WORK}/taut-lean.tar.gz" \
+    && mkdir -p "${WORK}/taut-lean" \
+    && tar -xzf "${WORK}/taut-lean.tar.gz" -C "${WORK}/taut-lean" \
+    && TL_BIN_SRC="$(find "${WORK}/taut-lean" -type f -path '*/bin/taut-lean' | head -n 1)" \
+    && test -n "${TL_BIN_SRC}" \
+    && COMMIT_FILE="$(find "${WORK}/taut-lean" -maxdepth 2 -type f -name 'COMMIT_SHA' | head -n 1 || true)" \
+    && if [ -n "${COMMIT_FILE}" ] && [ -n "${TAUT_LEAN_SHA}" ]; then \
+        ARCHIVE_SHA="$(tr -d '[:space:]' < "${COMMIT_FILE}" | tr '[:upper:]' '[:lower:]')"; \
+        if [ "${ARCHIVE_SHA}" != "${TAUT_LEAN_SHA}" ]; then \
+            echo "ERROR: taut-lean COMMIT_SHA mismatch (${ARCHIVE_SHA} != ${TAUT_LEAN_SHA})" >&2; \
+            exit 1; \
+        fi; \
+       fi \
+    && cp "${TL_BIN_SRC}" "${TAUT_CI_ENV_PREFIX}/bin/taut-lean" \
+    && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/taut-lean"
+
+# 4. Pre-warm std/ + std_meta caches into /opt/taut-ci-env/share/taut/std_meta and build pinned lint_style.
+RUN set -euo pipefail \
+    && rm -rf "${TAUT_STD_META_DIR}" \
+    && mkdir -p "${TAUT_STD_META_DIR}" \
+    && taut check --prewarm-std-cache "${TAUT_STD_META_DIR}" \
+    && WORK="$(mktemp -d)" \
+    && trap 'rm -rf "${WORK}"' EXIT \
+    && git -C "${WORK}" init -q \
+    && git -C "${WORK}" remote add origin https://github.com/taut-lang/taut-kit.git \
+    && git -C "${WORK}" fetch --depth 1 origin "${TAUT_KIT_SHA}" \
+    && git -C "${WORK}" checkout -q FETCH_HEAD \
+    && (cd "${WORK}" && TAUT_CACHE_DIR="${WORK}/cache" taut build tools/lint_style/main.taut --backend kova --opt O2 -o "${TAUT_CI_ENV_PREFIX}/bin/lint_style") \
+    && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/lint_style" \
+    && ( \
+        sha256sum "${TAUT_CI_ENV_PREFIX}/bin/taut"; \
+        if [ -f "${TAUT_CI_ENV_PREFIX}/bin/tautc" ]; then sha256sum "${TAUT_CI_ENV_PREFIX}/bin/tautc"; fi; \
+        find "${TAUT_STD_DIR}" -type f -name '*.taut' | LC_ALL=C sort | xargs -r sha256sum; \
+        if [ -d "${TAUT_CI_ENV_PREFIX}/share/taut/targets" ]; then \
+            find "${TAUT_CI_ENV_PREFIX}/share/taut/targets" -type f | LC_ALL=C sort | xargs -r sha256sum; \
+        fi; \
+       ) | sha256sum | cut -c1-16 > "${TAUT_CI_ENV_PREFIX}/share/taut/taut_cache_key" \
+    && chmod -R a+rX "${TAUT_CI_ENV_PREFIX}"
+
+# 5. Built-in fail-closed smoke verification of every bundled tool & cache artifact.
+RUN set -euo pipefail \
+    && taut --version \
+    && kova --version \
+    && (taut-lean --version 2>/dev/null || taut-lean --help | head -n 2) \
+    && lint_style --version \
+    && z3 --version \
+    && lean --version \
+    && clang --version | head -n 1 \
+    && qemu-system-aarch64 --version | head -n 1 \
+    && qemu-system-x86_64 --version | head -n 1 \
+    && test -f "${TAUT_LIBKOVA}" \
+    && test -d "${TAUT_STD_DIR}" \
+    && test -d "${TAUT_STD_META_DIR}" \
+    && test -s "${TAUT_CI_ENV_PREFIX}/share/taut/taut_cache_key"

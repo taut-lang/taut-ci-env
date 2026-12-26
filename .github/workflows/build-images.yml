@@ -1,0 +1,277 @@
+name: Build & Publish Prebuilt CI Images
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly Monday 06:00 UTC rebuild to pick up Ubuntu 24.04 security patches
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      taut_version:
+        description: Optional override for TAUT_VERSION (empty = versions.json default)
+        required: false
+        default: ''
+      kova_version:
+        description: Optional override for KOVA_VERSION (empty = versions.json default)
+        required: false
+        default: ''
+      image_tag:
+        description: Optional override for published GHCR image tag (empty = versions.json image_tag)
+        required: false
+        default: ''
+
+concurrency:
+  group: build-images-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  validate-pure-taut:
+    name: Pure-Taut Manifest, Dockerfile, Workflow & Firewall Gate (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      image_repo: ${{ steps.meta.outputs.image_repo }}
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Taut & Kova Toolchain (taut-kit)
+        id: toolchain
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@22521fc6dc8417d45b6e54d55bbfda339b9972d3
+        with:
+          require-libkova: 'true'
+
+      - name: Zero-Python Policy Check (0 *.py files)
+        run: |
+          set -euo pipefail
+          PY_FILES="$(find . -name '*.py' ! -path './.git/*' ! -path './build/*')"
+          if [ -n "$PY_FILES" ]; then
+            echo "ERROR: Python files are forbidden in taut-ci-env (zero-Python dogfooding):"
+            echo "$PY_FILES"
+            exit 1
+          fi
+
+      - name: Pure-Taut Format, Formal Check, Unit Tests & Validator CLI
+        run: |
+          set -euo pipefail
+          taut fmt --check tools
+          taut check tools/ci_env/main.taut
+          taut test --backend kova tools/ci_env/ci_env_test.taut
+          mkdir -p build
+          taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
+          ./build/ci_env_check --root .
+
+      - name: Idiomatic Style Lint Gate (`lint_style` --strict --deny-warnings)
+        run: |
+          set -euo pipefail
+          TAUT_KIT_SHA="22521fc6dc8417d45b6e54d55bbfda339b9972d3"
+          KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
+          LINT_BIN="${RUNNER_TEMP}/lint_style"
+          if [ ! -x "$LINT_BIN" ]; then
+            rm -rf "$KIT_DIR"
+            mkdir -p "$KIT_DIR"
+            git -C "$KIT_DIR" init -q
+            git -C "$KIT_DIR" remote add origin https://github.com/taut-lang/taut-kit.git
+            git -C "$KIT_DIR" fetch --depth 1 origin "$TAUT_KIT_SHA"
+            git -C "$KIT_DIR" checkout -q FETCH_HEAD
+            (cd "$KIT_DIR" && taut build tools/lint_style/main.taut --backend kova --opt O2 -o "$LINT_BIN")
+          fi
+          "$LINT_BIN" --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
+
+      - name: Export Image Metadata from `versions.json`
+        id: meta
+        env:
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          IMAGE_REPO="$(jq -r '.image_repo' versions.json)"
+          IMAGE_TAG="${INPUT_IMAGE_TAG:-$(jq -r '.image_tag' versions.json)}"
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved image=${IMAGE_REPO}:${IMAGE_TAG}"
+
+  build-and-smoke:
+    name: Build & Smoke Test (${{ matrix.platform }})
+    needs: validate-pure-taut
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+            arch_slug: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch_slug: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (non-PR publish only)
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Optional Version Override Build Args
+        id: build_args
+        env:
+          INPUT_TAUT_VERSION: ${{ inputs.taut_version }}
+          INPUT_KOVA_VERSION: ${{ inputs.kova_version }}
+        run: |
+          set -euo pipefail
+          ARGS=""
+          if [ -n "$INPUT_TAUT_VERSION" ]; then
+            ARGS="${ARGS}TAUT_VERSION=${INPUT_TAUT_VERSION}\nTAUT_SHA256_AMD64=\nTAUT_SHA256_ARM64=\n"
+          fi
+          if [ -n "$INPUT_KOVA_VERSION" ]; then
+            ARGS="${ARGS}KOVA_VERSION=${INPUT_KOVA_VERSION}\nKOVA_SHA256_AMD64=\nKOVA_SHA256_ARM64=\n"
+          fi
+          {
+            echo "args<<EOF"
+            printf "%b" "$ARGS"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Local Image for Smoke Check (${{ matrix.platform }})
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.ubuntu
+          platforms: ${{ matrix.platform }}
+          load: true
+          push: false
+          tags: taut-ci-env:smoke-${{ matrix.arch_slug }}
+          build-args: ${{ steps.build_args.outputs.args }}
+          cache-from: type=gha,scope=taut-ci-env-${{ matrix.arch_slug }}
+          cache-to: type=gha,mode=max,scope=taut-ci-env-${{ matrix.arch_slug }}
+
+      - name: Container Tool & Cache Smoke Check (${{ matrix.platform }})
+        run: |
+          set -euo pipefail
+          docker run --rm "taut-ci-env:smoke-${{ matrix.arch_slug }}" bash -euo pipefail -c '
+            echo "=== Arch: $(uname -m) ==="
+            taut --version
+            kova --version
+            (taut-lean --version 2>/dev/null || taut-lean --help | head -n 2)
+            lint_style --version
+            z3 --version
+            lean --version
+            clang --version | head -n 1
+            qemu-system-aarch64 --version | head -n 1
+            qemu-system-x86_64 --version | head -n 1
+            test -f /opt/taut-ci-env/lib/libkova.so
+            test -d /opt/taut-ci-env/share/taut/std
+            test -d /opt/taut-ci-env/share/taut/std_meta
+            echo "taut_cache_key=$(cat /opt/taut-ci-env/share/taut/taut_cache_key)"
+          '
+
+      - name: Push Arch Image by Digest to GHCR (non-PR only)
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.ubuntu
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ needs.validate-pure-taut.outputs.image_repo }},push-by-digest=true,name-canonical=true,push=true
+          build-args: ${{ steps.build_args.outputs.args }}
+          cache-from: type=gha,scope=taut-ci-env-${{ matrix.arch_slug }}
+
+      - name: Export Arch Digest Artifact
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.push.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload Arch Digest Artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch_slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-manifest:
+    name: Publish Multi-Arch GHCR Manifest & Immutable Digest
+    needs: [validate-pure-taut, build-and-smoke]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download Arch Digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create & Push Multi-Arch Manifest (`<tag>`, `:latest`, `:sha-<short>`)
+        id: manifest
+        env:
+          IMAGE_REPO: ${{ needs.validate-pure-taut.outputs.image_repo }}
+          IMAGE_TAG: ${{ needs.validate-pure-taut.outputs.image_tag }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd /tmp/digests
+          SOURCES=()
+          for f in *; do
+            SOURCES+=("${IMAGE_REPO}@sha256:${f}")
+          done
+          SHORT="${SHORT_SHA:0:12}"
+          docker buildx imagetools create \
+            -t "${IMAGE_REPO}:${IMAGE_TAG}" \
+            -t "${IMAGE_REPO}:latest" \
+            -t "${IMAGE_REPO}:sha-${SHORT}" \
+            "${SOURCES[@]}"
+          MANIFEST_DIGEST="$(docker buildx imagetools inspect "${IMAGE_REPO}:${IMAGE_TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          echo "digest=${MANIFEST_DIGEST}" >> "$GITHUB_OUTPUT"
+          cat > /tmp/image-manifest.json <<EOF
+          {
+            "image": "${IMAGE_REPO}",
+            "tag": "${IMAGE_TAG}",
+            "latest": "${IMAGE_REPO}:latest",
+            "sha_tag": "${IMAGE_REPO}:sha-${SHORT}",
+            "digest": "${MANIFEST_DIGEST}",
+            "immutable_ref": "${IMAGE_REPO}@${MANIFEST_DIGEST}"
+          }
+          EOF
+          {
+            echo "### Published Multi-Arch Prebuilt CI Image"
+            echo "- Tagged: \`${IMAGE_REPO}:${IMAGE_TAG}\`"
+            echo "- Latest: \`${IMAGE_REPO}:latest\`"
+            echo "- Immutable Digest: \`${IMAGE_REPO}@${MANIFEST_DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Immutable Digest Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-manifest
+          path: /tmp/image-manifest.json
+          retention-days: 90

@@ -1,0 +1,472 @@
+// tools/ci_env/main.taut — Pure-Taut Validator for `taut-ci-env` (Zero Python, Zero `unsafe{}`)
+//
+// Validates:
+//   1. `versions.json` schema, version tags, 40-hex commit SHAs, and 64-hex SHA-256 digests
+//   2. 100% synchronization between `versions.json` and `docker/Dockerfile.ubuntu`
+//   3. `.github/workflows/build-images.yml` multi-arch, zero-macOS, PR-no-push & smoke invariants
+//   4. Zero `.py` files and zero PUBLIC firewall leaks across the repository
+
+import std.encoding.json
+import std.os.args
+import std.os.fs
+import std.os.io
+
+pub pure fn is_lower_hex_str(s Text, want_len Int) Bool
+    requires want_len > 0
+{
+    if s.len() != want_len {
+        return false
+    }
+    var i = 0
+    while i < want_len {
+        let b = s.byte_at(i)
+        let is_digit = b >= 48 && b <= 57
+        let is_hex = b >= 97 && b <= 102
+        if !is_digit && !is_hex {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub pure fn is_semver_tag(s Text) Bool {
+    if !s.starts_with("v") || s.len() < 6 {
+        return false
+    }
+    var dots = 0
+    var i = 1
+    while i < s.len() {
+        let b = s.byte_at(i)
+        if b == 46 {
+            dots += 1
+        } else if b < 48 || b > 57 {
+            return false
+        }
+        i += 1
+    }
+    dots == 2
+}
+
+pub record ToolArchivePin {
+    pub version       Text
+    pub repo          Text
+    pub amd64_archive Text
+    pub amd64_sha256  Text
+    pub arm64_archive Text
+    pub arm64_sha256  Text
+}
+
+pub record TautLeanPin {
+    pub release_tag   Text
+    pub commit_sha    Text
+    pub repo          Text
+    pub amd64_archive Text
+    pub amd64_sha256  Text
+    pub arm64_archive Text
+    pub arm64_sha256  Text
+}
+
+pub record TautKitPin {
+    pub version    Text
+    pub commit_sha Text
+    pub repo       Text
+    pub tool       Text
+}
+
+pub record LeanPin {
+    pub toolchain Text
+    pub version   Text
+}
+
+pub record EnvManifest {
+    pub schema_version Int
+    pub image_repo     Text
+    pub image_tag      Text
+    pub ubuntu_base    Text
+    pub prefix         Text
+    pub taut           ToolArchivePin
+    pub kova           ToolArchivePin
+    pub taut_lean      TautLeanPin
+    pub taut_kit       TautKitPin
+    pub lean           LeanPin
+}
+
+pure fn require_nonempty_str(obj json.JsonValue, key Text, ctx Text) Result[Text, Text] {
+    match obj.get_str(key) {
+        Some(val) => {
+            if val.is_empty() {
+                return Err(f"{ctx}: required string '{key}' is empty")
+            }
+            Ok(val)
+        }
+        None => Err(f"{ctx}: missing required string '{key}'")
+    }
+}
+
+pure fn require_object(obj json.JsonValue, key Text, ctx Text) Result[json.JsonValue, Text] {
+    match obj.get(key) {
+        Some(v) => match v {
+            json.JsonValue.JObj(_) => Ok(v)
+            json.JsonValue.JNull | json.JsonValue.JBool(_) | json.JsonValue.JInt(_) | json.JsonValue.JFloat(_)
+                | json.JsonValue.JStr(_) | json.JsonValue.JArr(_) => Err(f"{ctx}: '{key}' must be a JSON object")
+        }
+        None => Err(f"{ctx}: missing required object '{key}'")
+    }
+}
+
+pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, Text] {
+    let version = require_nonempty_str(obj, "version", ctx)?
+    if !is_semver_tag(version) {
+        return Err(f"{ctx}: version '{version}' must be a vX.Y.Z tag")
+    }
+    let repo = require_nonempty_str(obj, "repo", ctx)?
+    let amd64_archive = require_nonempty_str(obj, "amd64_archive", ctx)?
+    let amd64_sha256 = require_nonempty_str(obj, "amd64_sha256", ctx)?
+    let arm64_archive = require_nonempty_str(obj, "arm64_archive", ctx)?
+    let arm64_sha256 = require_nonempty_str(obj, "arm64_sha256", ctx)?
+    if !is_lower_hex_str(amd64_sha256, 64) {
+        return Err(f"{ctx}: amd64_sha256 must be 64 lowercase hex chars")
+    }
+    if !is_lower_hex_str(arm64_sha256, 64) {
+        return Err(f"{ctx}: arm64_sha256 must be 64 lowercase hex chars")
+    }
+    if !amd64_archive.contains(version) || !arm64_archive.contains(version) {
+        return Err(f"{ctx}: archive filenames must match version '{version}'")
+    }
+    Ok(ToolArchivePin {
+            version,
+            repo,
+            amd64_archive,
+            amd64_sha256,
+            arm64_archive,
+            arm64_sha256,
+    })
+}
+
+impl EnvManifest {
+    pub pure fn parse(raw Text) Result[EnvManifest, Text] {
+        let root = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(e) => {
+                return Err(f"versions.json JSON parse failed at byte {e.pos}: {e.message}")
+            }
+        }
+        let schema_version = match root.get_int("schema_version") {
+            Some(v) => v
+            None => {
+                return Err("versions.json: missing integer 'schema_version'")
+            }
+        }
+        if schema_version != 1 {
+            return Err(f"versions.json: unsupported schema_version {schema_version} (expected 1)")
+        }
+        let image_repo = require_nonempty_str(root, "image_repo", "versions.json")?
+        if !image_repo.starts_with("ghcr.io/taut-lang/") {
+            return Err(f"versions.json: image_repo '{image_repo}' must be under ghcr.io/taut-lang/")
+        }
+        let image_tag = require_nonempty_str(root, "image_tag", "versions.json")?
+        let ubuntu_base = require_nonempty_str(root, "ubuntu_base", "versions.json")?
+        let prefix = require_nonempty_str(root, "prefix", "versions.json")?
+        if prefix != "/opt/taut-ci-env" {
+            return Err(f"versions.json: prefix must be '/opt/taut-ci-env', got '{prefix}'")
+        }
+
+        let taut_obj = require_object(root, "taut", "versions.json")?
+        let taut = parse_archive_pin(taut_obj, "taut")?
+
+        let kova_obj = require_object(root, "kova", "versions.json")?
+        let kova = parse_archive_pin(kova_obj, "kova")?
+
+        let tl_obj = require_object(root, "taut_lean", "versions.json")?
+        let tl_tag = require_nonempty_str(tl_obj, "release_tag", "taut_lean")?
+        let tl_sha = require_nonempty_str(tl_obj, "commit_sha", "taut_lean")?
+        if !is_lower_hex_str(tl_sha, 40) {
+            return Err("taut_lean: commit_sha must be 40 lowercase hex chars")
+        }
+        let tl_repo = require_nonempty_str(tl_obj, "repo", "taut_lean")?
+        let tl_amd64_arc = require_nonempty_str(tl_obj, "amd64_archive", "taut_lean")?
+        let tl_amd64_sha = require_nonempty_str(tl_obj, "amd64_sha256", "taut_lean")?
+        let tl_arm64_arc = require_nonempty_str(tl_obj, "arm64_archive", "taut_lean")?
+        let tl_arm64_sha = require_nonempty_str(tl_obj, "arm64_sha256", "taut_lean")?
+        if !is_lower_hex_str(tl_amd64_sha, 64) || !is_lower_hex_str(tl_arm64_sha, 64) {
+            return Err("taut_lean: amd64_sha256 and arm64_sha256 must be 64 lowercase hex chars")
+        }
+        let taut_lean = TautLeanPin {
+            release_tag = tl_tag,
+            commit_sha = tl_sha,
+            repo = tl_repo,
+            amd64_archive = tl_amd64_arc,
+            amd64_sha256 = tl_amd64_sha,
+            arm64_archive = tl_arm64_arc,
+            arm64_sha256 = tl_arm64_sha,
+        }
+
+        let tk_obj = require_object(root, "taut_kit", "versions.json")?
+        let tk_ver = require_nonempty_str(tk_obj, "version", "taut_kit")?
+        let tk_sha = require_nonempty_str(tk_obj, "commit_sha", "taut_kit")?
+        if !is_lower_hex_str(tk_sha, 40) {
+            return Err("taut_kit: commit_sha must be 40 lowercase hex chars")
+        }
+        let tk_repo = require_nonempty_str(tk_obj, "repo", "taut_kit")?
+        let tk_tool = require_nonempty_str(tk_obj, "tool", "taut_kit")?
+        let taut_kit = TautKitPin {
+            version = tk_ver,
+            commit_sha = tk_sha,
+            repo = tk_repo,
+            tool = tk_tool,
+        }
+
+        let lean_obj = require_object(root, "lean", "versions.json")?
+        let lean_tc = require_nonempty_str(lean_obj, "toolchain", "lean")?
+        let lean_ver = require_nonempty_str(lean_obj, "version", "lean")?
+        if !lean_tc.contains(lean_ver) {
+            return Err(f"lean: toolchain '{lean_tc}' does not match version '{lean_ver}'")
+        }
+        let lean = LeanPin { toolchain = lean_tc, version = lean_ver }
+
+        Ok(EnvManifest {
+                schema_version,
+                image_repo,
+                image_tag,
+                ubuntu_base,
+                prefix,
+                taut,
+                kova,
+                taut_lean,
+                taut_kit,
+                lean,
+        })
+    }
+
+    pub pure fn check_dockerfile_sync(self, dockerfile Text) List[Text] {
+        var errs List[Text] = []
+        let required_lines = [
+            f"ARG UBUNTU_BASE={self.ubuntu_base}",
+            f"ARG TAUT_CI_ENV_PREFIX={self.prefix}",
+            f"ARG TAUT_VERSION={self.taut.version}",
+            f"ARG TAUT_SHA256_AMD64={self.taut.amd64_sha256}",
+            f"ARG TAUT_SHA256_ARM64={self.taut.arm64_sha256}",
+            f"ARG KOVA_VERSION={self.kova.version}",
+            f"ARG KOVA_SHA256_AMD64={self.kova.amd64_sha256}",
+            f"ARG KOVA_SHA256_ARM64={self.kova.arm64_sha256}",
+            f"ARG TAUT_LEAN_TAG={self.taut_lean.release_tag}",
+            f"ARG TAUT_LEAN_SHA={self.taut_lean.commit_sha}",
+            f"ARG TAUT_LEAN_SHA256_AMD64={self.taut_lean.amd64_sha256}",
+            f"ARG TAUT_LEAN_SHA256_ARM64={self.taut_lean.arm64_sha256}",
+            f"ARG TAUT_KIT_SHA={self.taut_kit.commit_sha}",
+            f"ARG LEAN_VERSION={self.lean.toolchain}",
+        ]
+        for _, needle in required_lines {
+            if !dockerfile.contains(needle) {
+                errs.push(f"Dockerfile drift: missing `{needle}`")
+            }
+        }
+        let required_tokens = [
+            "sha256sum -c -",
+            "--prewarm-std-cache",
+            "qemu-system-aarch64",
+            "qemu-system-riscv64",
+            "qemu-system-x86",
+            "libbz2-dev",
+            "zlib1g-dev",
+            "cvc5",
+            "z3",
+            "clang",
+            "lld",
+            "lint_style",
+        ]
+        for _, tok in required_tokens {
+            if !dockerfile.contains(tok) {
+                errs.push(f"Dockerfile missing required component `{tok}`")
+            }
+        }
+        errs
+    }
+
+    pub pure fn check_workflow_sync(self, workflow Text) List[Text] {
+        var errs List[Text] = []
+        if workflow.contains("macos-") {
+            errs.push("Workflow policy violation: macos-* runners are forbidden in build-images.yml")
+        }
+        let required = [
+            "ubuntu-24.04",
+            "ubuntu-24.04-arm",
+            "linux/amd64",
+            "linux/arm64",
+            "push: false",
+            "github.event_name != 'pull_request'",
+            "docker buildx imagetools create",
+            "taut --version",
+            "kova --version",
+            "taut-lean",
+            "lint_style --version",
+            "z3 --version",
+            "lean --version",
+            "clang --version",
+            "qemu-system-aarch64 --version",
+            "qemu-system-x86_64 --version",
+            self.taut_kit.commit_sha,
+        ]
+        for _, needle in required {
+            if !workflow.contains(needle) {
+                errs.push(f"Workflow sync failure: missing `{needle}`")
+            }
+        }
+        errs
+    }
+}
+
+pub pure fn scan_firewall_text(path Text, content Text) Option[Text] {
+    let local_home = "/" ++ "Users/"
+    let priv_repo = "taut-" ++ "comms"
+    let tok_ghp = "ghp" ++ "_"
+    let tok_pat = "github_" ++ "pat_"
+    let tok_sk = "sk-" ++ "proj-"
+    if content.contains(local_home) {
+        return Some(f"PUBLIC firewall violation in `{path}`: local macOS home path detected")
+    }
+    if content.contains(priv_repo) {
+        return Some(f"PUBLIC firewall violation in `{path}`: private comms repo reference detected")
+    }
+    if content.contains(tok_ghp) || content.contains(tok_pat) || content.contains(tok_sk) {
+        return Some(f"PUBLIC firewall violation in `{path}`: credential token prefix detected")
+    }
+    None
+}
+
+pub record RepoValidator {
+    root_dir Text
+}
+
+impl RepoValidator {
+    pub fn new(root_dir Text) RepoValidator {
+        RepoValidator { root_dir }
+    }
+
+    fn walk_and_audit(self, dir Text, inout errs List[Text]) {
+        let entries = fs.read_dir(dir)
+        for _, name in entries {
+            if name.match("." | ".." | ".git" | "build" | ".taut") {
+                continue
+            }
+            let full = f"{dir}/{name}"
+            if fs.is_dir(full) {
+                self.walk_and_audit(full, errs)
+            } else if fs.is_file(full) {
+                if name.ends_with(".py") {
+                    errs.push(f"Zero-Python policy violation: forbidden Python file `{full}`")
+                }
+                match fs.read(full) {
+                    Ok(body) => {
+                        match scan_firewall_text(full, body) {
+                            Some(msg) => {
+                                errs.push(msg)
+                            }
+                            None => {}
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
+    pub fn validate_all(self) Result[EnvManifest, List[Text]] {
+        var errs List[Text] = []
+        let versions_path = f"{self.root_dir}/versions.json"
+        let raw_versions = match fs.read(versions_path) {
+            Ok(s) => s
+            Err(e) => {
+                errs.push(f"cannot read `{versions_path}`: {e.message()}")
+                return Err(errs)
+            }
+        }
+        let manifest = match EnvManifest.parse(raw_versions) {
+            Ok(m) => m
+            Err(msg) => {
+                errs.push(msg)
+                return Err(errs)
+            }
+        }
+
+        let dockerfile_path = f"{self.root_dir}/docker/Dockerfile.ubuntu"
+        match fs.read(dockerfile_path) {
+            Ok(df) => {
+                let d_errs = manifest.check_dockerfile_sync(df)
+                for _, e in d_errs {
+                    errs.push(e)
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{dockerfile_path}`: {e.message()}")
+            }
+        }
+
+        let wf_path = f"{self.root_dir}/.github/workflows/build-images.yml"
+        match fs.read(wf_path) {
+            Ok(wf) => {
+                let w_errs = manifest.check_workflow_sync(wf)
+                for _, e in w_errs {
+                    errs.push(e)
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{wf_path}`: {e.message()}")
+            }
+        }
+
+        let readme_path = f"{self.root_dir}/README.md"
+        match fs.read(readme_path) {
+            Ok(rd) => {
+                if !rd.contains(manifest.image_repo) || !rd.contains(manifest.image_tag) {
+                    errs.push("README.md drift: missing pinned image_repo or image_tag")
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{readme_path}`: {e.message()}")
+            }
+        }
+
+        self.walk_and_audit(self.root_dir, errs)
+
+        if len(errs) > 0 {
+            return Err(errs)
+        }
+        Ok(manifest)
+    }
+}
+
+pub fn main() Int {
+    let argv = args.program_args()
+    var root_dir = "."
+    var i = 0
+    while i < len(argv) {
+        if argv[i] == "--root" && i + 1 < len(argv) {
+            root_dir = argv[i + 1]
+            i += 2
+        } else if argv[i] == "--help" || argv[i] == "-h" {
+            io.println("Usage: ci_env_check [--root <dir>]")
+            return 0
+        } else {
+            i += 1
+        }
+    }
+
+    let validator = RepoValidator.new(root_dir)
+    match validator.validate_all() {
+        Ok(m) => {
+            io.println(
+                f"CI-ENV VALIDATION PASS: {m.image_repo}:{m.image_tag} (taut={m.taut.version}, kova={m.kova.version}, lean={m.lean.version}, 0 .py files, 0 firewall leaks)"
+            )
+            0
+        }
+        Err(errs) => {
+            for _, msg in errs {
+                io.eprintln(f"ERROR: {msg}")
+            }
+            io.eprintln(f"CI-ENV VALIDATION FAILED: {len(errs)} error(s)")
+            1
+        }
+    }
+}

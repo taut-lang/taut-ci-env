@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "image_repo": "ghcr.io/taut-lang/taut-ci-env",
+  "image_tag": "2026.12-taut0.8.0-kova1.4.0-lean4.36.0",
+  "ubuntu_base": "ubuntu:24.04",
+  "prefix": "/opt/taut-ci-env",
+  "taut": {
+    "version": "v0.8.0",
+    "repo": "taut-lang/taut",
+    "amd64_archive": "taut-v0.8.0-x86_64-unknown-linux-gnu.tar.gz",
+    "amd64_sha256": "4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b",
+    "arm64_archive": "taut-v0.8.0-aarch64-unknown-linux-gnu.tar.gz",
+    "arm64_sha256": "5b999fb35ef88a92de4d36dc69775364ab0c68e14f08ba4737d94bb8f2b4d8ff"
+  },
+  "kova": {
+    "version": "v1.4.0",
+    "repo": "taut-lang/kova",
+    "amd64_archive": "kova-v1.4.0-x86_64-unknown-linux-gnu.tar.gz",
+    "amd64_sha256": "b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47",
+    "arm64_archive": "kova-v1.4.0-aarch64-unknown-linux-gnu.tar.gz",
+    "arm64_sha256": "811f77d4ff93650aba308f795c8f4e0f56fc3c3b5c4f4ba4b57df7baf1a240d4"
+  },
+  "taut_lean": {
+    "release_tag": "nightly",
+    "commit_sha": "32a0cbb5f23f89060ccd8969bae1d82cc8685e31",
+    "repo": "taut-lang/taut-lean",
+    "amd64_archive": "taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz",
+    "amd64_sha256": "867495d638b3a4715891dc5041fa8a71259f38e5d27d2218ecfa2896e6bbc033",
+    "arm64_archive": "taut-lean-nightly-aarch64-unknown-linux-gnu.tar.gz",
+    "arm64_sha256": "2d6ff354854667a8622913c10a6b7d39918e7adb2869a2d36c47bef76f97a0bd"
+  },
+  "taut_kit": {
+    "version": "0.7.0",
+    "commit_sha": "22521fc6dc8417d45b6e54d55bbfda339b9972d3",
+    "repo": "taut-lang/taut-kit",
+    "tool": "lint_style"
+  },
+  "lean": {
+    "toolchain": "leanprover/lean4:v4.36.0",
+    "version": "4.36.0"
+  }
+}
