@@ -1,0 +1,919 @@
+name: Build & Publish Desktop Prebuilt CI Bundles (macOS ARM64 & Windows x86_64)
+
+# ZERO PR WASTE POLICY:
+# This workflow runs macos-latest and windows-2025 runners ONLY on version tags (`v*`),
+# weekly scheduled refreshes, or explicit manual `workflow_dispatch`.
+# NEVER add `pull_request` or routine `push: branches` triggers here (enforced fail-closed
+# by `tools/ci_env/main.taut`).
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    # Weekly Monday 06:00 UTC rebuild to refresh desktop bundles
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional override for GitHub Release tag (empty = versions.json bundle_tag)
+        required: false
+        default: ''
+      taut_version:
+        description: Optional override for TAUT_VERSION (empty = versions.json default)
+        required: false
+        default: ''
+      kova_version:
+        description: Optional override for KOVA_VERSION (empty = versions.json default)
+        required: false
+        default: ''
+      publish_latest:
+        description: Also update rolling `latest` GitHub Release tag
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: build-desktop-bundles-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  validate-and-plan:
+    name: Pure-Taut Validation & Desktop Bundle Plan (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      publish_latest: ${{ steps.plan.outputs.publish_latest }}
+      taut_version: ${{ steps.plan.outputs.taut_version }}
+      taut_macos_archive: ${{ steps.plan.outputs.taut_macos_archive }}
+      taut_macos_sha256: ${{ steps.plan.outputs.taut_macos_sha256 }}
+      taut_win_archive: ${{ steps.plan.outputs.taut_win_archive }}
+      taut_win_sha256: ${{ steps.plan.outputs.taut_win_sha256 }}
+      kova_version: ${{ steps.plan.outputs.kova_version }}
+      kova_macos_archive: ${{ steps.plan.outputs.kova_macos_archive }}
+      kova_macos_sha256: ${{ steps.plan.outputs.kova_macos_sha256 }}
+      kova_win_archive: ${{ steps.plan.outputs.kova_win_archive }}
+      kova_win_sha256: ${{ steps.plan.outputs.kova_win_sha256 }}
+      taut_lean_tag: ${{ steps.plan.outputs.taut_lean_tag }}
+      taut_lean_sha: ${{ steps.plan.outputs.taut_lean_sha }}
+      taut_lean_macos_archive: ${{ steps.plan.outputs.taut_lean_macos_archive }}
+      taut_lean_macos_sha256: ${{ steps.plan.outputs.taut_lean_macos_sha256 }}
+      z3_version: ${{ steps.plan.outputs.z3_version }}
+      z3_release_tag: ${{ steps.plan.outputs.z3_release_tag }}
+      z3_macos_archive: ${{ steps.plan.outputs.z3_macos_archive }}
+      z3_macos_sha256: ${{ steps.plan.outputs.z3_macos_sha256 }}
+      z3_win_archive: ${{ steps.plan.outputs.z3_win_archive }}
+      z3_win_sha256: ${{ steps.plan.outputs.z3_win_sha256 }}
+      taut_kit_sha: ${{ steps.plan.outputs.taut_kit_sha }}
+      taut_kit_version: ${{ steps.plan.outputs.taut_kit_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Taut & Kova Toolchain (taut-kit)
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@dc8625c4ee480b72248f823da0a07254e0cea048
+        with:
+          require-libkova: 'true'
+
+      - name: Zero-Python & Pure-Taut Validator Gate
+        run: |
+          set -euo pipefail
+          PY_FILES="$(find . -name '*.py' ! -path './.git/*' ! -path './build/*')"
+          if [ -n "$PY_FILES" ]; then
+            echo "ERROR: Python files are forbidden in taut-ci-env:"
+            echo "$PY_FILES"
+            exit 1
+          fi
+          taut fmt --check tools
+          taut check tools/ci_env/main.taut
+          taut test --backend kova tools/ci_env/ci_env_test.taut
+          mkdir -p build
+          taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
+          ./build/ci_env_check --root .
+
+      - name: Export Pinned Desktop Bundle Plan from `versions.json`
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_TAUT_VERSION: ${{ inputs.taut_version }}
+          INPUT_KOVA_VERSION: ${{ inputs.kova_version }}
+          INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            RELEASE_TAG="$REF_NAME"
+          elif [ -n "$INPUT_RELEASE_TAG" ]; then
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+          else
+            RELEASE_TAG="$(jq -r '.bundle_tag' versions.json)"
+          fi
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^[A-Za-z0-9._+-]+$'; then
+            echo "ERROR: invalid release_tag '${RELEASE_TAG}'" >&2
+            exit 1
+          fi
+
+          PUBLISH_LATEST="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_LATEST" = "false" ]; then
+            PUBLISH_LATEST="false"
+          fi
+
+          TAUT_VER="$(jq -r '.taut.version' versions.json)"
+          TAUT_MAC_ARC="$(jq -r '.taut.macos_arm64_archive' versions.json)"
+          TAUT_MAC_SHA="$(jq -r '.taut.macos_arm64_sha256' versions.json)"
+          TAUT_WIN_ARC="$(jq -r '.taut.windows_x64_archive' versions.json)"
+          TAUT_WIN_SHA="$(jq -r '.taut.windows_x64_sha256' versions.json)"
+          if [ -n "$INPUT_TAUT_VERSION" ] && [ "$INPUT_TAUT_VERSION" != "$TAUT_VER" ]; then
+            TAUT_VER="$INPUT_TAUT_VERSION"
+            TAUT_MAC_ARC="taut-${TAUT_VER}-aarch64-apple-darwin.tar.gz"
+            TAUT_MAC_SHA=""
+            TAUT_WIN_ARC="taut-${TAUT_VER}-x86_64-pc-windows-msvc.zip"
+            TAUT_WIN_SHA=""
+          fi
+
+          KOVA_VER="$(jq -r '.kova.version' versions.json)"
+          KOVA_MAC_ARC="$(jq -r '.kova.macos_arm64_archive' versions.json)"
+          KOVA_MAC_SHA="$(jq -r '.kova.macos_arm64_sha256' versions.json)"
+          KOVA_WIN_ARC="$(jq -r '.kova.windows_x64_archive' versions.json)"
+          KOVA_WIN_SHA="$(jq -r '.kova.windows_x64_sha256' versions.json)"
+          if [ -n "$INPUT_KOVA_VERSION" ] && [ "$INPUT_KOVA_VERSION" != "$KOVA_VER" ]; then
+            KOVA_VER="$INPUT_KOVA_VERSION"
+            KOVA_MAC_ARC="kova-${KOVA_VER}-universal-apple-darwin.tar.gz"
+            KOVA_MAC_SHA=""
+            KOVA_WIN_ARC="kova-${KOVA_VER}-x86_64-pc-windows-msvc.zip"
+            KOVA_WIN_SHA=""
+          fi
+
+          {
+            echo "release_tag=${RELEASE_TAG}"
+            echo "publish_latest=${PUBLISH_LATEST}"
+            echo "taut_version=${TAUT_VER}"
+            echo "taut_macos_archive=${TAUT_MAC_ARC}"
+            echo "taut_macos_sha256=${TAUT_MAC_SHA}"
+            echo "taut_win_archive=${TAUT_WIN_ARC}"
+            echo "taut_win_sha256=${TAUT_WIN_SHA}"
+            echo "kova_version=${KOVA_VER}"
+            echo "kova_macos_archive=${KOVA_MAC_ARC}"
+            echo "kova_macos_sha256=${KOVA_MAC_SHA}"
+            echo "kova_win_archive=${KOVA_WIN_ARC}"
+            echo "kova_win_sha256=${KOVA_WIN_SHA}"
+            echo "taut_lean_tag=$(jq -r '.taut_lean.release_tag' versions.json)"
+            echo "taut_lean_sha=$(jq -r '.taut_lean.commit_sha' versions.json)"
+            echo "taut_lean_macos_archive=$(jq -r '.taut_lean.macos_arm64_archive' versions.json)"
+            echo "taut_lean_macos_sha256=$(jq -r '.taut_lean.macos_arm64_sha256' versions.json)"
+            echo "z3_version=$(jq -r '.z3.version' versions.json)"
+            echo "z3_release_tag=$(jq -r '.z3.release_tag' versions.json)"
+            echo "z3_macos_archive=$(jq -r '.z3.macos_arm64_archive' versions.json)"
+            echo "z3_macos_sha256=$(jq -r '.z3.macos_arm64_sha256' versions.json)"
+            echo "z3_win_archive=$(jq -r '.z3.windows_x64_archive' versions.json)"
+            echo "z3_win_sha256=$(jq -r '.z3.windows_x64_sha256' versions.json)"
+            echo "taut_kit_sha=$(jq -r '.taut_kit.commit_sha' versions.json)"
+            echo "taut_kit_version=$(jq -r '.taut_kit.version' versions.json)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Planned desktop bundle release_tag=${RELEASE_TAG} (publish_latest=${PUBLISH_LATEST}, taut=${TAUT_VER}, kova=${KOVA_VER})"
+
+  build-macos-arm64:
+    name: Build & Smoke Test macOS ARM64 Bundle (`aarch64-apple-darwin`)
+    needs: validate-and-plan
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Assemble, Pre-warm, Package & Smoke-Test `aarch64-apple-darwin` Bundle
+        env:
+          RELEASE_TAG: ${{ needs.validate-and-plan.outputs.release_tag }}
+          TAUT_VERSION: ${{ needs.validate-and-plan.outputs.taut_version }}
+          TAUT_ARC: ${{ needs.validate-and-plan.outputs.taut_macos_archive }}
+          TAUT_SHA: ${{ needs.validate-and-plan.outputs.taut_macos_sha256 }}
+          KOVA_VERSION: ${{ needs.validate-and-plan.outputs.kova_version }}
+          KOVA_ARC: ${{ needs.validate-and-plan.outputs.kova_macos_archive }}
+          KOVA_SHA: ${{ needs.validate-and-plan.outputs.kova_macos_sha256 }}
+          TAUT_LEAN_TAG: ${{ needs.validate-and-plan.outputs.taut_lean_tag }}
+          TAUT_LEAN_SHA: ${{ needs.validate-and-plan.outputs.taut_lean_sha }}
+          TAUT_LEAN_ARC: ${{ needs.validate-and-plan.outputs.taut_lean_macos_archive }}
+          TAUT_LEAN_ARC_SHA: ${{ needs.validate-and-plan.outputs.taut_lean_macos_sha256 }}
+          Z3_VERSION: ${{ needs.validate-and-plan.outputs.z3_version }}
+          Z3_RELEASE_TAG: ${{ needs.validate-and-plan.outputs.z3_release_tag }}
+          Z3_ARC: ${{ needs.validate-and-plan.outputs.z3_macos_archive }}
+          Z3_SHA: ${{ needs.validate-and-plan.outputs.z3_macos_sha256 }}
+          TAUT_KIT_SHA: ${{ needs.validate-and-plan.outputs.taut_kit_sha }}
+          TAUT_KIT_VERSION: ${{ needs.validate-and-plan.outputs.taut_kit_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TRIPLE="aarch64-apple-darwin"
+          BUNDLE_NAME="taut-ci-env-${RELEASE_TAG}-${TRIPLE}"
+          WORK="${RUNNER_TEMP}/macos-bundle-work"
+          STAGE_ROOT="${WORK}/stage"
+          STAGE="${STAGE_ROOT}/${BUNDLE_NAME}"
+          DIST="${RUNNER_TEMP}/dist-macos"
+          rm -rf "$WORK" "$DIST"
+          mkdir -p "$WORK" "$STAGE/bin" "$STAGE/lib" "$STAGE/share/taut" "$DIST"
+
+          resolve_and_verify_sha() {
+            local base_url="$1" archive="$2" pinned_sha="$3" dest="$4"
+            local expected="$pinned_sha"
+            if [ -z "$expected" ]; then
+              curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+                "${base_url}/SHA256SUMS.txt" -o "${WORK}/SHA256SUMS.txt"
+              expected="$(awk -v f="${archive}" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "${WORK}/SHA256SUMS.txt")"
+              if ! printf '%s' "$expected" | grep -Eq '^[0-9a-f]{64}$'; then
+                echo "ERROR: fail-closed SHA-256 lookup failed for ${archive} at ${base_url}/SHA256SUMS.txt" >&2
+                exit 1
+              fi
+            fi
+            curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+              "${base_url}/${archive}" -o "${dest}"
+            local actual
+            actual="$(shasum -a 256 "${dest}" | awk '{print tolower($1)}')"
+            if [ "$actual" != "$expected" ]; then
+              echo "ERROR: fail-closed SHA-256 mismatch for ${archive}: expected=${expected}, got=${actual}" >&2
+              exit 1
+            fi
+            echo "SHA-256 VERIFIED: ${archive} (${actual:0:16}...)"
+          }
+
+          # 1. Install SHA-256-verified taut (+ tautc, tautc-stage0, std/, api/, targets/, skills/, packages/)
+          resolve_and_verify_sha "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}" "${TAUT_ARC}" "${TAUT_SHA}" "${WORK}/taut.tar.gz"
+          mkdir -p "${WORK}/taut"
+          tar -xzf "${WORK}/taut.tar.gz" -C "${WORK}/taut"
+          TAUT_BIN="$(find "${WORK}/taut" -type f -path '*/bin/taut' | head -n 1)"
+          TAUTC_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc' | head -n 1 || true)"
+          TAUTC_STAGE0_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc-stage0' | head -n 1 || true)"
+          STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1)"
+          test -n "${TAUT_BIN}" && test -n "${STD_SRC}"
+          cp "${TAUT_BIN}" "${STAGE}/bin/taut"
+          chmod 0755 "${STAGE}/bin/taut"
+          if [ -n "${TAUTC_BIN}" ]; then
+            cp "${TAUTC_BIN}" "${STAGE}/bin/tautc"
+            chmod 0755 "${STAGE}/bin/tautc"
+            ln -sf tautc "${STAGE}/bin/tautc-pure"
+          fi
+          if [ -n "${TAUTC_STAGE0_BIN}" ]; then
+            cp "${TAUTC_STAGE0_BIN}" "${STAGE}/bin/tautc-stage0"
+            chmod 0755 "${STAGE}/bin/tautc-stage0"
+          fi
+          cp -R "${STD_SRC}" "${STAGE}/share/taut/std"
+          for sub in std_meta api targets skills packages; do
+            FOUND_SUB="$(find "${WORK}/taut" -type d -path "*/share/taut/${sub}" | head -n 1 || true)"
+            if [ -n "${FOUND_SUB}" ]; then
+              cp -R "${FOUND_SUB}" "${STAGE}/share/taut/${sub}"
+            fi
+          done
+
+          # 2. Install SHA-256-verified kova (+ libkova.dylib)
+          resolve_and_verify_sha "https://github.com/taut-lang/kova/releases/download/${KOVA_VERSION}" "${KOVA_ARC}" "${KOVA_SHA}" "${WORK}/kova.tar.gz"
+          mkdir -p "${WORK}/kova"
+          tar -xzf "${WORK}/kova.tar.gz" -C "${WORK}/kova"
+          KOVA_BIN_SRC="$(find "${WORK}/kova" -type f -path '*/bin/kova' | head -n 1)"
+          LIBKOVA_SRC="$(find "${WORK}/kova" -type f -path '*/lib/libkova.dylib' | head -n 1)"
+          test -n "${KOVA_BIN_SRC}" && test -n "${LIBKOVA_SRC}"
+          cp "${KOVA_BIN_SRC}" "${STAGE}/bin/kova"
+          chmod 0755 "${STAGE}/bin/kova"
+          cp "${LIBKOVA_SRC}" "${STAGE}/lib/libkova.dylib"
+          chmod 0755 "${STAGE}/lib/libkova.dylib"
+          KOVA_H_SRC="$(find "${WORK}/kova" -type f -path '*/include/kova.h' | head -n 1 || true)"
+          if [ -n "${KOVA_H_SRC}" ]; then
+            mkdir -p "${STAGE}/include"
+            cp "${KOVA_H_SRC}" "${STAGE}/include/kova.h"
+          fi
+
+          # 3. Install SHA-256-verified taut-lean (+ COMMIT_SHA check)
+          resolve_and_verify_sha "https://github.com/taut-lang/taut-lean/releases/download/${TAUT_LEAN_TAG}" "${TAUT_LEAN_ARC}" "${TAUT_LEAN_ARC_SHA}" "${WORK}/taut-lean.tar.gz"
+          mkdir -p "${WORK}/taut-lean"
+          tar -xzf "${WORK}/taut-lean.tar.gz" -C "${WORK}/taut-lean"
+          TL_BIN_SRC="$(find "${WORK}/taut-lean" -type f -path '*/bin/taut-lean' | head -n 1)"
+          test -n "${TL_BIN_SRC}"
+          COMMIT_FILE="$(find "${WORK}/taut-lean" -maxdepth 2 -type f -name 'COMMIT_SHA' | head -n 1 || true)"
+          if [ -n "${COMMIT_FILE}" ] && [ -n "${TAUT_LEAN_SHA}" ]; then
+            ARCHIVE_SHA="$(tr -d '[:space:]' < "${COMMIT_FILE}" | tr '[:upper:]' '[:lower:]')"
+            if [ "${ARCHIVE_SHA}" != "${TAUT_LEAN_SHA}" ]; then
+              echo "ERROR: taut-lean COMMIT_SHA mismatch (${ARCHIVE_SHA} != ${TAUT_LEAN_SHA})" >&2
+              exit 1
+            fi
+          fi
+          cp "${TL_BIN_SRC}" "${STAGE}/bin/taut-lean"
+          chmod 0755 "${STAGE}/bin/taut-lean"
+
+          # 4. Install SHA-256-verified Z3 standalone binary (zero Homebrew dependency)
+          resolve_and_verify_sha "https://github.com/Z3Prover/z3/releases/download/${Z3_RELEASE_TAG}" "${Z3_ARC}" "${Z3_SHA}" "${WORK}/z3.zip"
+          mkdir -p "${WORK}/z3"
+          unzip -q "${WORK}/z3.zip" -d "${WORK}/z3"
+          Z3_BIN_SRC="$(find "${WORK}/z3" -type f -path '*/bin/z3' | head -n 1)"
+          test -n "${Z3_BIN_SRC}"
+          cp "${Z3_BIN_SRC}" "${STAGE}/bin/z3"
+          chmod 0755 "${STAGE}/bin/z3"
+
+          # 5. Pre-warm std_meta cache using the bundled toolchain + Z3
+          export PATH="${STAGE}/bin:${PATH}"
+          export TAUT_STD_DIR="${STAGE}/share/taut/std"
+          export TAUT_STD_META_DIR="${STAGE}/share/taut/std_meta"
+          export KOVA_BIN="${STAGE}/bin/kova"
+          export KOVA_LIBKOVA="${STAGE}/lib/libkova.dylib"
+          export TAUT_LIBKOVA="${STAGE}/lib/libkova.dylib"
+          rm -rf "${TAUT_STD_META_DIR}"
+          mkdir -p "${TAUT_STD_META_DIR}"
+          "${STAGE}/bin/taut" check --prewarm-std-cache "${TAUT_STD_META_DIR}"
+
+          # 6. Build pinned lint_style from taut-kit@TAUT_KIT_SHA
+          KIT_SRC="${WORK}/taut-kit"
+          mkdir -p "${KIT_SRC}"
+          git -C "${KIT_SRC}" init -q
+          git -C "${KIT_SRC}" remote add origin https://github.com/taut-lang/taut-kit.git
+          git -C "${KIT_SRC}" fetch --depth 1 origin "${TAUT_KIT_SHA}"
+          git -C "${KIT_SRC}" checkout -q FETCH_HEAD
+          (cd "${KIT_SRC}" && TAUT_CACHE_DIR="${WORK}/kit-cache" "${STAGE}/bin/taut" build tools/lint_style/main.taut --backend kova --opt O2 -o "${STAGE}/bin/lint_style")
+          chmod 0755 "${STAGE}/bin/lint_style"
+
+          # 7. Compute deterministic relocatable taut_cache_key (bit-exact with setup-taut-kova)
+          TAUT_CACHE_KEY="$(ruby -rdigest -rpathname -e '
+            prefix = Pathname.new(ARGV[0]).realpath
+            h = Digest::SHA256.new
+            feed = lambda do |tag, path|
+              h.update(tag.encode("UTF-8"))
+              h.update("\0")
+              File.open(path, "rb") { |f| while (buf = f.read(1048576)); h.update(buf); end }
+              h.update("\0")
+            end
+            taut_bin = prefix.join("bin", "taut")
+            abort("missing bin/taut") unless taut_bin.file?
+            feed.call("bin/taut", taut_bin)
+            tautc_bin = prefix.join("bin", "tautc")
+            tautc_bin = prefix.join("bin", "tautc-pure") unless tautc_bin.file?
+            feed.call("bin/tautc", tautc_bin) if tautc_bin.file?
+            std_dir = prefix.join("share", "taut", "std")
+            if std_dir.directory?
+              Dir.glob(std_dir.join("**", "*.taut").to_s, File::FNM_DOTMATCH).select { |p| File.file?(p) }
+                .map { |p| [Pathname.new(p).relative_path_from(std_dir).to_s, p] }
+                .sort_by(&:first)
+                .each { |rel, p| feed.call("std/#{rel}", p) }
+            end
+            targets_dir = prefix.join("share", "taut", "targets")
+            if targets_dir.directory?
+              Dir.glob(targets_dir.join("**", "*").to_s, File::FNM_DOTMATCH).select { |p| File.file?(p) }
+                .map { |p| [Pathname.new(p).relative_path_from(targets_dir).to_s, p] }
+                .sort_by(&:first)
+                .each { |rel, p| feed.call("targets/#{rel}", p) }
+            end
+            puts h.hexdigest[0, 16]
+          ' "${STAGE}")"
+          if ! printf '%s' "${TAUT_CACHE_KEY}" | grep -Eq '^[0-9a-f]{16}$'; then
+            echo "ERROR: computed invalid taut_cache_key='${TAUT_CACHE_KEY}'" >&2
+            exit 1
+          fi
+          printf '%s\n' "${TAUT_CACHE_KEY}" > "${STAGE}/share/taut/taut_cache_key"
+          cat > "${STAGE}/share/taut/bundle_info.json" <<EOF
+          {
+            "format": "taut-ci-env-bundle-v1",
+            "release_tag": "${RELEASE_TAG}",
+            "triple": "${TRIPLE}",
+            "taut_version": "${TAUT_VERSION}",
+            "kova_version": "${KOVA_VERSION}",
+            "taut_lean_sha": "${TAUT_LEAN_SHA}",
+            "taut_kit_version": "${TAUT_KIT_VERSION}",
+            "taut_kit_sha": "${TAUT_KIT_SHA}",
+            "z3_version": "${Z3_VERSION}",
+            "taut_cache_key": "${TAUT_CACHE_KEY}"
+          }
+          EOF
+
+          # 8. Package portable `.tar.gz` archive + SHA256SUMS snippet
+          OUT_ARC="${BUNDLE_NAME}.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "${DIST}/${OUT_ARC}" -C "${STAGE_ROOT}" "${BUNDLE_NAME}"
+          (cd "${DIST}" && shasum -a 256 "${OUT_ARC}" > SHA256SUMS.macos-arm64.txt)
+          ARC_SHA="$(awk '{print tolower($1)}' "${DIST}/SHA256SUMS.macos-arm64.txt")"
+          ARC_SIZE="$(stat -f%z "${DIST}/${OUT_ARC}")"
+          cat > "${DIST}/meta-macos-arm64.json" <<EOF
+          {
+            "triple": "${TRIPLE}",
+            "file": "${OUT_ARC}",
+            "sha256": "${ARC_SHA}",
+            "size": ${ARC_SIZE},
+            "taut_cache_key": "${TAUT_CACHE_KEY}"
+          }
+          EOF
+
+          # 9. Fail-closed relocatability smoke test in a brand new isolated directory
+          SMOKE="${RUNNER_TEMP}/smoke-macos-unpack"
+          rm -rf "${SMOKE}"
+          mkdir -p "${SMOKE}"
+          (cd "${DIST}" && shasum -a 256 -c SHA256SUMS.macos-arm64.txt)
+          tar -xzf "${DIST}/${OUT_ARC}" -C "${SMOKE}"
+          U="${SMOKE}/${BUNDLE_NAME}"
+          test -x "${U}/bin/taut"
+          test -x "${U}/bin/kova"
+          test -f "${U}/lib/libkova.dylib"
+          test -x "${U}/bin/taut-lean"
+          test -x "${U}/bin/lint_style"
+          test -x "${U}/bin/z3"
+          test -d "${U}/share/taut/std"
+          test -d "${U}/share/taut/std_meta"
+          test -s "${U}/share/taut/taut_cache_key"
+          env -i PATH="${U}/bin:/usr/bin:/bin" \
+            HOME="${SMOKE}" \
+            TAUT_STD_DIR="${U}/share/taut/std" \
+            TAUT_STD_META_DIR="${U}/share/taut/std_meta" \
+            KOVA_BIN="${U}/bin/kova" \
+            KOVA_LIBKOVA="${U}/lib/libkova.dylib" \
+            TAUT_LIBKOVA="${U}/lib/libkova.dylib" \
+            TAUT_LEAN_BIN="${U}/bin/taut-lean" \
+            bash -euo pipefail -c '
+              taut --version
+              if [ -x "$(command -v tautc || true)" ]; then tautc --help >/dev/null; fi
+              kova --version
+              taut-lean --help >/dev/null
+              lint_style --version
+              z3 --version | grep -Fq "Z3 version '"${Z3_VERSION}"'"
+              printf "import std.os.io\npub fn main() Int {\n    io.println(\"macos-bundle-smoke-ok\")\n    0\n}\n" > "${HOME}/smoke.taut"
+              taut check "${HOME}/smoke.taut"
+              taut build "${HOME}/smoke.taut" --backend kova --opt O2 -o "${HOME}/smoke_bin"
+              "${HOME}/smoke_bin" | grep -Fq "macos-bundle-smoke-ok"
+            '
+          rm -rf "${WORK}" "${SMOKE}"
+          echo "macOS ARM64 bundle ready: ${OUT_ARC} (${ARC_SIZE} bytes, sha256=${ARC_SHA:0:16}..., key=${TAUT_CACHE_KEY})"
+
+      - name: Upload macOS ARM64 Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-macos-arm64
+          path: ${{ runner.temp }}/dist-macos/*
+          if-no-files-found: error
+          retention-days: 1
+
+  build-windows-x86_64:
+    name: Build & Smoke Test Windows x86_64 Bundle (`x86_64-pc-windows-msvc`)
+    needs: validate-and-plan
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Assemble, Pre-warm, Package & Smoke-Test `x86_64-pc-windows-msvc` Bundle
+        env:
+          RELEASE_TAG: ${{ needs.validate-and-plan.outputs.release_tag }}
+          TAUT_VERSION: ${{ needs.validate-and-plan.outputs.taut_version }}
+          TAUT_ARC: ${{ needs.validate-and-plan.outputs.taut_win_archive }}
+          TAUT_SHA: ${{ needs.validate-and-plan.outputs.taut_win_sha256 }}
+          KOVA_VERSION: ${{ needs.validate-and-plan.outputs.kova_version }}
+          KOVA_ARC: ${{ needs.validate-and-plan.outputs.kova_win_archive }}
+          KOVA_SHA: ${{ needs.validate-and-plan.outputs.kova_win_sha256 }}
+          TAUT_LEAN_SHA: ${{ needs.validate-and-plan.outputs.taut_lean_sha }}
+          Z3_VERSION: ${{ needs.validate-and-plan.outputs.z3_version }}
+          Z3_RELEASE_TAG: ${{ needs.validate-and-plan.outputs.z3_release_tag }}
+          Z3_ARC: ${{ needs.validate-and-plan.outputs.z3_win_archive }}
+          Z3_SHA: ${{ needs.validate-and-plan.outputs.z3_win_sha256 }}
+          TAUT_KIT_SHA: ${{ needs.validate-and-plan.outputs.taut_kit_sha }}
+          TAUT_KIT_VERSION: ${{ needs.validate-and-plan.outputs.taut_kit_version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $Triple = "x86_64-pc-windows-msvc"
+          $BundleName = "taut-ci-env-$env:RELEASE_TAG-$Triple"
+          $Work = Join-Path $env:RUNNER_TEMP "win-bundle-work"
+          $StageRoot = Join-Path $Work "stage"
+          $Stage = Join-Path $StageRoot $BundleName
+          $Dist = Join-Path $env:RUNNER_TEMP "dist-win"
+          if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
+          if (Test-Path $Dist) { Remove-Item -Recurse -Force $Dist }
+          New-Item -ItemType Directory -Force -Path $Work, "$Stage\bin", "$Stage\lib", "$Stage\share\taut", $Dist | Out-Null
+
+          function Write-Utf8NoBom([string]$Path, [string]$Text) {
+            $enc = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($Path, $Text, $enc)
+          }
+
+          function Get-VerifiedArchive([string]$BaseUrl, [string]$Archive, [string]$PinnedSha, [string]$Dest) {
+            $expected = $PinnedSha.Trim().ToLowerInvariant()
+            if (-not $expected) {
+              $sumsPath = Join-Path $Work "SHA256SUMS.txt"
+              Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $sumsPath -TimeoutSec 60
+              foreach ($line in (Get-Content $sumsPath)) {
+                $parts = ($line.Trim() -split '\s+')
+                if ($parts.Length -ge 2 -and $parts[0] -match '^[0-9a-fA-F]{64}$') {
+                  $fname = $parts[1].TrimStart('*')
+                  if ($fname -eq $Archive) {
+                    $expected = $parts[0].ToLowerInvariant()
+                    break
+                  }
+                }
+              }
+              if ($expected -notmatch '^[0-9a-f]{64}$') {
+                throw "FAIL-CLOSED: SHA-256 lookup failed for $Archive at $BaseUrl/SHA256SUMS.txt"
+              }
+            }
+            Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $Dest -TimeoutSec 180
+            $actual = (Get-FileHash -Path $Dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "FAIL-CLOSED: SHA-256 mismatch for $Archive (expected=$expected, got=$actual)"
+            }
+            Write-Host "SHA-256 VERIFIED: $Archive ($($actual.Substring(0,16))...)"
+          }
+
+          # Ensure LLVM clang.exe is available on PATH if present on runner
+          foreach ($dir in @(
+            "C:\Program Files\LLVM\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
+          )) {
+            if (Test-Path (Join-Path $dir "clang.exe")) {
+              $env:PATH = "$dir;$env:PATH"
+              break
+            }
+          }
+
+          # 1. Install SHA-256-verified taut.exe (+ tautc.exe, tautc-stage0.exe, std/, api/, targets/, skills/, packages/)
+          Get-VerifiedArchive "https://github.com/taut-lang/taut/releases/download/$env:TAUT_VERSION" $env:TAUT_ARC $env:TAUT_SHA (Join-Path $Work "taut.zip")
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "taut.zip"), (Join-Path $Work "taut"))
+          $tautBin = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "taut.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
+          $tautcBin = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "tautc.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
+          $tautcStage0 = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "tautc-stage0.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
+          $stdDir = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]std$" } | Select-Object -First 1
+          if (-not $tautBin -or -not $stdDir) { throw "Unexpected taut Windows archive layout" }
+          Copy-Item $tautBin.FullName "$Stage\bin\taut.exe"
+          if ($tautcBin) {
+            Copy-Item $tautcBin.FullName "$Stage\bin\tautc.exe"
+            Copy-Item $tautcBin.FullName "$Stage\bin\tautc-pure.exe"
+          }
+          if ($tautcStage0) {
+            Copy-Item $tautcStage0.FullName "$Stage\bin\tautc-stage0.exe"
+          }
+          Copy-Item -Recurse $stdDir.FullName "$Stage\share\taut\std"
+          foreach ($sub in @("std_meta", "api", "targets", "skills", "packages")) {
+            $foundSub = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]$sub$" } | Select-Object -First 1
+            if ($foundSub) {
+              Copy-Item -Recurse $foundSub.FullName "$Stage\share\taut\$sub"
+            }
+          }
+
+          # 2. Install SHA-256-verified kova.exe (+ kova.dll)
+          Get-VerifiedArchive "https://github.com/taut-lang/kova/releases/download/$env:KOVA_VERSION" $env:KOVA_ARC $env:KOVA_SHA (Join-Path $Work "kova.zip")
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "kova.zip"), (Join-Path $Work "kova"))
+          $kovaBin = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
+          $kovaDll = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.dll" -Recurse | Select-Object -First 1
+          if (-not $kovaBin -or -not $kovaDll) { throw "Unexpected kova Windows archive layout (missing kova.exe or kova.dll)" }
+          Copy-Item $kovaBin.FullName "$Stage\bin\kova.exe"
+          Copy-Item $kovaDll.FullName "$Stage\lib\kova.dll"
+          $kovaLib = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.lib" -Recurse | Select-Object -First 1
+          if ($kovaLib) { Copy-Item $kovaLib.FullName "$Stage\lib\kova.lib" }
+          $kovaHdr = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.h" -Recurse | Select-Object -First 1
+          if ($kovaHdr) {
+            New-Item -ItemType Directory -Force -Path "$Stage\include" | Out-Null
+            Copy-Item $kovaHdr.FullName "$Stage\include\kova.h"
+          }
+
+          # 3. Install SHA-256-verified official Z3 Windows binary (z3.exe + runtime DLLs, excluding huge .pdb files)
+          Get-VerifiedArchive "https://github.com/Z3Prover/z3/releases/download/$env:Z3_RELEASE_TAG" $env:Z3_ARC $env:Z3_SHA (Join-Path $Work "z3.zip")
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "z3.zip"), (Join-Path $Work "z3"))
+          $z3Exe = Get-ChildItem -Path (Join-Path $Work "z3") -Filter "z3.exe" -Recurse | Select-Object -First 1
+          if (-not $z3Exe) { throw "Unexpected Z3 Windows archive layout (missing z3.exe)" }
+          Copy-Item $z3Exe.FullName "$Stage\bin\z3.exe"
+          foreach ($pat in @("libz3.dll", "vcruntime140*.dll", "msvcp140*.dll", "vcomp140.dll")) {
+            Get-ChildItem -Path $z3Exe.DirectoryName -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
+              Copy-Item $_.FullName "$Stage\bin\$($_.Name)"
+            }
+          }
+
+          # 4. Pre-warm std_meta cache using the bundled toolchain + Z3
+          $env:PATH = "$Stage\bin;$env:PATH"
+          $env:TAUT_STD_DIR = "$Stage\share\taut\std"
+          $env:TAUT_STD_META_DIR = "$Stage\share\taut\std_meta"
+          $env:KOVA_BIN = "$Stage\bin\kova.exe"
+          $env:KOVA_LIBKOVA = "$Stage\lib\kova.dll"
+          $env:TAUT_LIBKOVA = "$Stage\lib\kova.dll"
+          if (Test-Path "$Stage\share\taut\std_meta") { Remove-Item -Recurse -Force "$Stage\share\taut\std_meta" }
+          New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta" | Out-Null
+          & "$Stage\bin\taut.exe" check --prewarm-std-cache "$Stage\share\taut\std_meta"
+          if ($LASTEXITCODE -ne 0) { throw "taut check --prewarm-std-cache failed (exit $LASTEXITCODE)" }
+
+          # 5. Build pinned lint_style.exe from taut-kit@TAUT_KIT_SHA
+          $KitSrc = Join-Path $Work "taut-kit"
+          New-Item -ItemType Directory -Force -Path $KitSrc | Out-Null
+          git -C $KitSrc init -q
+          git -C $KitSrc remote add origin https://github.com/taut-lang/taut-kit.git
+          git -C $KitSrc fetch --depth 1 origin $env:TAUT_KIT_SHA
+          git -C $KitSrc checkout -q FETCH_HEAD
+          Push-Location $KitSrc
+          $env:TAUT_CACHE_DIR = Join-Path $Work "kit-cache"
+          & "$Stage\bin\taut.exe" build tools/lint_style/main.taut --backend kova --opt O2 -o "$Stage\bin\lint_style.exe"
+          if ($LASTEXITCODE -ne 0) { throw "lint_style.exe build failed (exit $LASTEXITCODE)" }
+          Pop-Location
+
+          # 6. Build pinned taut-lean.exe from taut-lean@TAUT_LEAN_SHA with embedded .tolean prelude cache
+          $TlSrc = Join-Path $Work "taut-lean"
+          New-Item -ItemType Directory -Force -Path $TlSrc | Out-Null
+          git -C $TlSrc init -q
+          git -C $TlSrc remote add origin https://github.com/taut-lang/taut-lean.git
+          git -C $TlSrc fetch --depth 1 origin $env:TAUT_LEAN_SHA
+          git -C $TlSrc checkout -q FETCH_HEAD
+          Push-Location $TlSrc
+          $env:TAUT_CACHE_DIR = Join-Path $Work "tl-cache"
+          New-Item -ItemType Directory -Force -Path "build", "lean_front\prelude_pre" | Out-Null
+          & "$Stage\bin\taut.exe" build --backend kova --opt O2 cli/main.taut -o "build\taut-lean-gen.exe"
+          if ($LASTEXITCODE -ne 0) { throw "taut-lean stage-1 build failed (exit $LASTEXITCODE)" }
+          & ".\build\taut-lean-gen.exe" emit-prelude-cache "lean_front\prelude_pre"
+          if ($LASTEXITCODE -ne 0) { throw "taut-lean emit-prelude-cache failed (exit $LASTEXITCODE)" }
+          & "$Stage\bin\taut.exe" build --backend kova --opt O2 cli/main.taut -o "$Stage\bin\taut-lean.exe"
+          if ($LASTEXITCODE -ne 0) { throw "taut-lean stage-2 build failed (exit $LASTEXITCODE)" }
+          & "$Stage\bin\taut-lean.exe" emit-prelude-cache --check
+          if ($LASTEXITCODE -ne 0) { throw "taut-lean emit-prelude-cache --check failed (exit $LASTEXITCODE)" }
+          Pop-Location
+
+          # 7. Compute deterministic relocatable taut_cache_key (bit-exact with setup-taut-kova)
+          function Get-TautCacheKey([string]$PrefixDir) {
+            $sha = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+            try {
+              $zero = [byte[]]@(0)
+              $feedFile = {
+                param([string]$Tag, [string]$FilePath)
+                $sha.AppendData([System.Text.Encoding]::UTF8.GetBytes($Tag))
+                $sha.AppendData($zero)
+                $stream = [System.IO.File]::OpenRead($FilePath)
+                try {
+                  $buf = New-Object byte[] 1048576
+                  while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $sha.AppendData($buf, 0, $n)
+                  }
+                } finally {
+                  $stream.Dispose()
+                }
+                $sha.AppendData($zero)
+              }
+              $binPath = Join-Path $PrefixDir "bin\taut.exe"
+              if (-not (Test-Path -LiteralPath $binPath -PathType Leaf)) { throw "missing bin\taut.exe" }
+              & $feedFile "bin/taut.exe" $binPath
+
+              $tautcPath = Join-Path $PrefixDir "bin\tautc.exe"
+              if (-not (Test-Path -LiteralPath $tautcPath -PathType Leaf)) {
+                $tautcPath = Join-Path $PrefixDir "bin\tautc-pure.exe"
+              }
+              if (Test-Path -LiteralPath $tautcPath -PathType Leaf) {
+                & $feedFile "bin/tautc.exe" $tautcPath
+              }
+
+              $stdRoot = Join-Path $PrefixDir "share\taut\std"
+              if (Test-Path -LiteralPath $stdRoot -PathType Container) {
+                $stdPrefix = [System.IO.Path]::GetFullPath($stdRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+                $stdMap = [System.Collections.Generic.SortedDictionary[string, string]]::new([System.StringComparer]::Ordinal)
+                foreach ($f in (Get-ChildItem -LiteralPath $stdRoot -Filter "*.taut" -File -Recurse)) {
+                  $full = [System.IO.Path]::GetFullPath($f.FullName)
+                  $rel = $full.Substring($stdPrefix.Length).Replace('\', '/')
+                  $stdMap[$rel] = $full
+                }
+                foreach ($kv in $stdMap.GetEnumerator()) {
+                  & $feedFile ("std/" + $kv.Key) $kv.Value
+                }
+              }
+
+              $targetsRoot = Join-Path $PrefixDir "share\taut\targets"
+              if (Test-Path -LiteralPath $targetsRoot -PathType Container) {
+                $targetsPrefix = [System.IO.Path]::GetFullPath($targetsRoot).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+                $targetsMap = [System.Collections.Generic.SortedDictionary[string, string]]::new([System.StringComparer]::Ordinal)
+                foreach ($f in (Get-ChildItem -LiteralPath $targetsRoot -File -Recurse)) {
+                  $full = [System.IO.Path]::GetFullPath($f.FullName)
+                  $rel = $full.Substring($targetsPrefix.Length).Replace('\', '/')
+                  $targetsMap[$rel] = $full
+                }
+                foreach ($kv in $targetsMap.GetEnumerator()) {
+                  & $feedFile ("targets/" + $kv.Key) $kv.Value
+                }
+              }
+
+              $digest = ([System.BitConverter]::ToString($sha.GetHashAndReset())).Replace("-", "").ToLowerInvariant()
+              return $digest.Substring(0, 16)
+            } finally {
+              $sha.Dispose()
+            }
+          }
+
+          $TautCacheKey = Get-TautCacheKey $Stage
+          if ($TautCacheKey -notmatch '^[0-9a-f]{16}$') { throw "computed invalid taut_cache_key='$TautCacheKey'" }
+          Write-Utf8NoBom "$Stage\share\taut\taut_cache_key" "$TautCacheKey`n"
+          $bundleInfo = @{
+            format = "taut-ci-env-bundle-v1"
+            release_tag = $env:RELEASE_TAG
+            triple = $Triple
+            taut_version = $env:TAUT_VERSION
+            kova_version = $env:KOVA_VERSION
+            taut_lean_sha = $env:TAUT_LEAN_SHA
+            taut_kit_version = $env:TAUT_KIT_VERSION
+            taut_kit_sha = $env:TAUT_KIT_SHA
+            z3_version = $env:Z3_VERSION
+            taut_cache_key = $TautCacheKey
+          } | ConvertTo-Json -Depth 4
+          Write-Utf8NoBom "$Stage\share\taut\bundle_info.json" "$bundleInfo`n"
+
+          # 8. Package portable `.zip` archive + SHA256SUMS snippet
+          $OutArc = "$BundleName.zip"
+          $OutZipPath = Join-Path $Dist $OutArc
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($StageRoot, $OutZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $ArcSha = (Get-FileHash -Path $OutZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $ArcSize = (Get-Item $OutZipPath).Length
+          Write-Utf8NoBom (Join-Path $Dist "SHA256SUMS.windows-x64.txt") "$ArcSha  $OutArc`n"
+          $metaJson = @{
+            triple = $Triple
+            file = $OutArc
+            sha256 = $ArcSha
+            size = $ArcSize
+            taut_cache_key = $TautCacheKey
+          } | ConvertTo-Json -Depth 4
+          Write-Utf8NoBom (Join-Path $Dist "meta-windows-x64.json") "$metaJson`n"
+
+          # 9. Fail-closed relocatability smoke test in a brand new isolated directory
+          $Smoke = Join-Path $env:RUNNER_TEMP "smoke-win-unpack"
+          if (Test-Path $Smoke) { Remove-Item -Recurse -Force $Smoke }
+          New-Item -ItemType Directory -Force -Path $Smoke | Out-Null
+          $VerifySha = (Get-FileHash -Path $OutZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($VerifySha -ne $ArcSha) { throw "Archive self-verification SHA-256 mismatch" }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($OutZipPath, $Smoke)
+          $U = Join-Path $Smoke $BundleName
+          foreach ($req in @("bin\taut.exe", "bin\kova.exe", "lib\kova.dll", "bin\taut-lean.exe", "bin\lint_style.exe", "bin\z3.exe", "share\taut\taut_cache_key")) {
+            if (-not (Test-Path (Join-Path $U $req))) { throw "Unpacked Windows bundle missing required file: $req" }
+          }
+          if (-not (Test-Path "$U\share\taut\std") -or -not (Test-Path "$U\share\taut\std_meta")) {
+            throw "Unpacked Windows bundle missing share\taut\std or share\taut\std_meta"
+          }
+          $env:PATH = "$U\bin;$env:PATH"
+          $env:TAUT_STD_DIR = "$U\share\taut\std"
+          $env:TAUT_STD_META_DIR = "$U\share\taut\std_meta"
+          $env:KOVA_BIN = "$U\bin\kova.exe"
+          $env:KOVA_LIBKOVA = "$U\lib\kova.dll"
+          $env:TAUT_LIBKOVA = "$U\lib\kova.dll"
+          $env:TAUT_LEAN_BIN = "$U\bin\taut-lean.exe"
+          & "$U\bin\taut.exe" --version; if ($LASTEXITCODE -ne 0) { throw "taut.exe smoke failed" }
+          if (Test-Path "$U\bin\tautc.exe") { & "$U\bin\tautc.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "tautc.exe smoke failed" } }
+          & "$U\bin\kova.exe" --version; if ($LASTEXITCODE -ne 0) { throw "kova.exe smoke failed" }
+          & "$U\bin\taut-lean.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "taut-lean.exe smoke failed" }
+          & "$U\bin\lint_style.exe" --version; if ($LASTEXITCODE -ne 0) { throw "lint_style.exe smoke failed" }
+          $z3Out = (& "$U\bin\z3.exe" --version | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $z3Out -notmatch "Z3 version $([regex]::Escape($env:Z3_VERSION))\b") {
+            throw "z3.exe smoke failed: $z3Out"
+          }
+          $smokeSrc = Join-Path $Smoke "smoke.taut"
+          $smokeBin = Join-Path $Smoke "smoke_bin.exe"
+          Write-Utf8NoBom $smokeSrc "import std.os.io`npub fn main() Int {`n    io.println(`"win-bundle-smoke-ok`")`n    0`n}`n"
+          & "$U\bin\taut.exe" check $smokeSrc; if ($LASTEXITCODE -ne 0) { throw "taut check smoke failed" }
+          & "$U\bin\taut.exe" build $smokeSrc --backend kova --opt O2 -o $smokeBin; if ($LASTEXITCODE -ne 0) { throw "taut build smoke failed" }
+          $runOut = (& $smokeBin | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $runOut -notmatch "win-bundle-smoke-ok") { throw "smoke_bin.exe run failed: $runOut" }
+
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Work, $Smoke
+          Write-Host "Windows x86_64 bundle ready: $OutArc ($ArcSize bytes, sha256=$($ArcSha.Substring(0,16))..., key=$TautCacheKey)"
+
+      - name: Upload Windows x86_64 Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-windows-x64
+          path: ${{ runner.temp }}/dist-win/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    name: Verify Digests & Publish Desktop Bundles to GitHub Releases
+    needs: [validate-and-plan, build-macos-arm64, build-windows-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download Desktop Bundle Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/release-in
+          pattern: bundle-*
+          merge-multiple: true
+
+      - name: Re-Verify SHA-256 Digests & Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate-and-plan.outputs.release_tag }}
+          PUBLISH_LATEST: ${{ needs.validate-and-plan.outputs.publish_latest }}
+          TAUT_VERSION: ${{ needs.validate-and-plan.outputs.taut_version }}
+          KOVA_VERSION: ${{ needs.validate-and-plan.outputs.kova_version }}
+          TAUT_LEAN_SHA: ${{ needs.validate-and-plan.outputs.taut_lean_sha }}
+          TAUT_KIT_VERSION: ${{ needs.validate-and-plan.outputs.taut_kit_version }}
+          TAUT_KIT_SHA: ${{ needs.validate-and-plan.outputs.taut_kit_sha }}
+          Z3_VERSION: ${{ needs.validate-and-plan.outputs.z3_version }}
+        run: |
+          set -euo pipefail
+          cd /tmp/release-in
+          sha256sum -c SHA256SUMS.macos-arm64.txt
+          sha256sum -c SHA256SUMS.windows-x64.txt
+
+          MAC_ARC="$(jq -r '.file' meta-macos-arm64.json)"
+          MAC_SHA="$(jq -r '.sha256' meta-macos-arm64.json)"
+          MAC_SIZE="$(jq -r '.size' meta-macos-arm64.json)"
+          MAC_KEY="$(jq -r '.taut_cache_key' meta-macos-arm64.json)"
+
+          WIN_ARC="$(jq -r '.file' meta-windows-x64.json)"
+          WIN_SHA="$(jq -r '.sha256' meta-windows-x64.json)"
+          WIN_SIZE="$(jq -r '.size' meta-windows-x64.json)"
+          WIN_KEY="$(jq -r '.taut_cache_key' meta-windows-x64.json)"
+
+          cat SHA256SUMS.macos-arm64.txt SHA256SUMS.windows-x64.txt | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cat > bundle-manifest.json <<EOF
+          {
+            "format": "taut-ci-env-bundle-manifest-v1",
+            "release_tag": "${RELEASE_TAG}",
+            "built_at": "${BUILT_AT}",
+            "taut_version": "${TAUT_VERSION}",
+            "kova_version": "${KOVA_VERSION}",
+            "taut_lean_sha": "${TAUT_LEAN_SHA}",
+            "taut_kit_version": "${TAUT_KIT_VERSION}",
+            "taut_kit_sha": "${TAUT_KIT_SHA}",
+            "z3_version": "${Z3_VERSION}",
+            "targets": {
+              "aarch64-apple-darwin": {
+                "file": "${MAC_ARC}",
+                "sha256": "${MAC_SHA}",
+                "size": ${MAC_SIZE},
+                "taut_cache_key": "${MAC_KEY}"
+              },
+              "x86_64-pc-windows-msvc": {
+                "file": "${WIN_ARC}",
+                "sha256": "${WIN_SHA}",
+                "size": ${WIN_SIZE},
+                "taut_cache_key": "${WIN_KEY}"
+              }
+            }
+          }
+          EOF
+
+          NOTES="Prebuilt desktop CI bundles for \`taut-lang/*\` (\`taut ${TAUT_VERSION}\`, \`kova ${KOVA_VERSION}\`, \`taut-lean ${TAUT_LEAN_SHA:0:12}\`, \`lint_style ${TAUT_KIT_VERSION}\` @ \`${TAUT_KIT_SHA:0:12}\`, \`z3 ${Z3_VERSION}\`, pre-warmed \`std_meta\`). All assets verified by \`SHA256SUMS.txt\`."
+          if gh release view "${RELEASE_TAG}" -R "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" -R "${REPO}" --clobber \
+              "${MAC_ARC}" "${WIN_ARC}" SHA256SUMS.txt bundle-manifest.json
+            gh release edit "${RELEASE_TAG}" -R "${REPO}" --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" -R "${REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "taut-ci-env ${RELEASE_TAG} (macOS ARM64 & Windows x86_64)" \
+              --notes "${NOTES}" \
+              "${MAC_ARC}" "${WIN_ARC}" SHA256SUMS.txt bundle-manifest.json
+          fi
+
+          if [ "${PUBLISH_LATEST}" = "true" ]; then
+            mkdir -p /tmp/release-latest
+            LATEST_MAC="taut-ci-env-latest-aarch64-apple-darwin.tar.gz"
+            LATEST_WIN="taut-ci-env-latest-x86_64-pc-windows-msvc.zip"
+            cp "${MAC_ARC}" "/tmp/release-latest/${LATEST_MAC}"
+            cp "${WIN_ARC}" "/tmp/release-latest/${LATEST_WIN}"
+            (cd /tmp/release-latest && sha256sum "${LATEST_MAC}" "${LATEST_WIN}" | LC_ALL=C sort -k2,2 > SHA256SUMS.txt)
+            (cd /tmp/release-latest && sha256sum -c SHA256SUMS.txt)
+            cat > /tmp/release-latest/bundle-manifest.json <<EOF
+          {
+            "format": "taut-ci-env-bundle-manifest-v1",
+            "release_tag": "latest",
+            "resolved_tag": "${RELEASE_TAG}",
+            "built_at": "${BUILT_AT}",
+            "taut_version": "${TAUT_VERSION}",
+            "kova_version": "${KOVA_VERSION}",
+            "taut_lean_sha": "${TAUT_LEAN_SHA}",
+            "taut_kit_version": "${TAUT_KIT_VERSION}",
+            "taut_kit_sha": "${TAUT_KIT_SHA}",
+            "z3_version": "${Z3_VERSION}",
+            "targets": {
+              "aarch64-apple-darwin": {
+                "file": "${LATEST_MAC}",
+                "sha256": "${MAC_SHA}",
+                "size": ${MAC_SIZE},
+                "taut_cache_key": "${MAC_KEY}"
+              },
+              "x86_64-pc-windows-msvc": {
+                "file": "${LATEST_WIN}",
+                "sha256": "${WIN_SHA}",
+                "size": ${WIN_SIZE},
+                "taut_cache_key": "${WIN_KEY}"
+              }
+            }
+          }
+          EOF
+            LATEST_NOTES="Rolling \`latest\` alias for \`${RELEASE_TAG}\`. ${NOTES}"
+            if gh release view latest -R "${REPO}" >/dev/null 2>&1; then
+              gh release upload latest -R "${REPO}" --clobber \
+                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN}" \
+                /tmp/release-latest/SHA256SUMS.txt /tmp/release-latest/bundle-manifest.json
+              gh release edit latest -R "${REPO}" --notes "${LATEST_NOTES}"
+            else
+              gh release create latest -R "${REPO}" \
+                --target "${GITHUB_SHA}" \
+                --title "taut-ci-env latest (rolling desktop bundles)" \
+                --notes "${LATEST_NOTES}" \
+                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN}" \
+                /tmp/release-latest/SHA256SUMS.txt /tmp/release-latest/bundle-manifest.json
+            fi
+          fi
+
+          {
+            echo "### Published Desktop Prebuilt CI Bundles (\`${RELEASE_TAG}\`)"
+            echo "- macOS ARM64: \`${MAC_ARC}\` (\`sha256:${MAC_SHA}\`, \`taut_cache_key=${MAC_KEY}\`)"
+            echo "- Windows x86_64: \`${WIN_ARC}\` (\`sha256:${WIN_SHA}\`, \`taut_cache_key=${WIN_KEY}\`)"
+            if [ "${PUBLISH_LATEST}" = "true" ]; then
+              echo "- Rolling \`latest\` release updated alongside \`${RELEASE_TAG}\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

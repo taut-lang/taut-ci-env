@@ -9,15 +9,26 @@ fn test_live_repo_validation_pass() {
         Ok(m) => {
             assert m.schema_version == 1
             assert m.image_repo == "ghcr.io/taut-lang/taut-ci-env"
+            assert m.bundle_repo == "taut-lang/taut-ci-env"
+            assert m.bundle_tag == f"v{m.image_tag}"
             assert m.prefix == "/opt/taut-ci-env"
             assert m.taut.version == "v0.8.0"
             assert m.kova.version == "v1.4.0"
+            assert m.z3.version == "5.5.0"
+            assert m.taut_kit.version == "0.8.0"
             assert m.lean.version == "4.36.0"
             assert is_lower_hex_str(m.taut.amd64_sha256, 64)
             assert is_lower_hex_str(m.taut.arm64_sha256, 64)
+            assert is_lower_hex_str(m.taut.macos_arm64_sha256, 64)
+            assert is_lower_hex_str(m.taut.windows_x64_sha256, 64)
             assert is_lower_hex_str(m.kova.amd64_sha256, 64)
             assert is_lower_hex_str(m.kova.arm64_sha256, 64)
+            assert is_lower_hex_str(m.kova.macos_arm64_sha256, 64)
+            assert is_lower_hex_str(m.kova.windows_x64_sha256, 64)
             assert is_lower_hex_str(m.taut_lean.commit_sha, 40)
+            assert is_lower_hex_str(m.taut_lean.macos_arm64_sha256, 64)
+            assert is_lower_hex_str(m.z3.macos_arm64_sha256, 64)
+            assert is_lower_hex_str(m.z3.windows_x64_sha256, 64)
             assert is_lower_hex_str(m.taut_kit.commit_sha, 40)
         }
         Err(_) => {
@@ -36,7 +47,7 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     assert !is_semver_tag("0.8.0")
     assert !is_semver_tag("v0.8")
 
-    // 2. Rejects tampered SHA-256 digest in versions.json
+    // 2. Rejects tampered Linux & Desktop SHA-256 digests in versions.json
     let Ok(raw_versions) = fs.read("versions.json") else {
         assert false
         return
@@ -53,6 +64,18 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
             assert msg.contains("amd64_sha256")
         }
     }
+    let bad_win_z3 = raw_versions.replace_all(
+        "973a2821a7df4e4f2df78ca689f8380cad98a7a119f4449f80aa141d6001ee5a",
+        "bad-z3-digest",
+    )
+    match EnvManifest.parse(bad_win_z3) {
+        Ok(_) => {
+            assert false
+        }
+        Err(msg) => {
+            assert msg.contains("windows_x64_sha256")
+        }
+    }
 
     // 3. Detects Dockerfile version drift
     let Ok(manifest) = EnvManifest.parse(raw_versions) else {
@@ -65,7 +88,7 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     }
     let drifted_df = raw_df.replace_all("ARG TAUT_VERSION=v0.8.0", "ARG TAUT_VERSION=v0.7.0")
     let df_errs = manifest.check_dockerfile_sync(drifted_df)
-    assert len(df_errs) >= 1
+    assert df_errs.len() >= 1
 
     // 4. Detects forbidden macOS runner in build-images.yml
     let Ok(raw_wf) = fs.read(".github/workflows/build-images.yml") else {
@@ -74,9 +97,52 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     }
     let bad_wf = f"{raw_wf}\n# runner: macos-latest\n"
     let wf_errs = manifest.check_workflow_sync(bad_wf)
-    assert len(wf_errs) >= 1
+    assert wf_errs.len() >= 1
 
-    // 5. PUBLIC firewall detects local paths, private repo names, and tokens
+    // 5. Desktop workflow negative controls (fail-closed zero-PR-waste, SHA-256 & version sync)
+    let Ok(raw_dwf) = fs.read(".github/workflows/build-desktop-bundles.yml") else {
+        assert false
+        return
+    }
+    assert manifest.check_desktop_workflow_sync(raw_dwf).len() == 0
+
+    let pr_injected = raw_dwf.replace_all(
+        "  workflow_dispatch:",
+        "  pull_request:\n    branches: [main]\n  workflow_dispatch:",
+    )
+    let pr_errs = manifest.check_desktop_workflow_sync(pr_injected)
+    assert pr_errs.len() >= 1
+
+    let pr_target_injected = raw_dwf.replace_all(
+        "  workflow_dispatch:",
+        "  pull_request_target:\n  workflow_dispatch:",
+    )
+    let prt_errs = manifest.check_desktop_workflow_sync(pr_target_injected)
+    assert prt_errs.len() >= 1
+
+    let branch_push_injected = raw_dwf.replace_all(
+        "    tags:\n      - 'v*'",
+        "    branches: [main]\n    tags:\n      - 'v*'",
+    )
+    let bp_errs = manifest.check_desktop_workflow_sync(branch_push_injected)
+    assert bp_errs.len() >= 1
+
+    let no_sha_mac = raw_dwf.replace_all("shasum -a 256", "cat")
+    let nsm_errs = manifest.check_desktop_workflow_sync(no_sha_mac)
+    assert nsm_errs.len() >= 1
+
+    let no_sha_win = raw_dwf.replace_all("Get-FileHash", "Get-Item")
+    let nsw_errs = manifest.check_desktop_workflow_sync(no_sha_win)
+    assert nsw_errs.len() >= 1
+
+    let drifted_kit = raw_dwf.replace_all(
+        manifest.taut_kit.commit_sha,
+        "0000000000000000000000000000000000000000",
+    )
+    let dk_errs = manifest.check_desktop_workflow_sync(drifted_kit)
+    assert dk_errs.len() >= 1
+
+    // 6. PUBLIC firewall detects local paths, private repo names, and tokens
     let leak_home = "path=" ++ "/" ++ "Users/dev/secret"
     assert scan_firewall_text("test.md", leak_home).is_some()
     let leak_priv = "see taut-" ++ "comms/STRATEGY.md"

@@ -23,7 +23,7 @@ ARG TAUT_LEAN_SHA=32a0cbb5f23f89060ccd8969bae1d82cc8685e31
 ARG TAUT_LEAN_SHA256_AMD64=867495d638b3a4715891dc5041fa8a71259f38e5d27d2218ecfa2896e6bbc033
 ARG TAUT_LEAN_SHA256_ARM64=2d6ff354854667a8622913c10a6b7d39918e7adb2869a2d36c47bef76f97a0bd
 
-ARG TAUT_KIT_SHA=22521fc6dc8417d45b6e54d55bbfda339b9972d3
+ARG TAUT_KIT_SHA=dc8625c4ee480b72248f823da0a07254e0cea048
 ARG LEAN_VERSION=leanprover/lean4:v4.36.0
 
 LABEL org.opencontainers.image.source="https://github.com/taut-lang/taut-ci-env"
@@ -189,6 +189,10 @@ RUN set -euo pipefail \
             find "${TAUT_CI_ENV_PREFIX}/share/taut/targets" -type f | LC_ALL=C sort | xargs -r sha256sum; \
         fi; \
        ) | sha256sum | cut -c1-16 > "${TAUT_CI_ENV_PREFIX}/share/taut/taut_cache_key" \
+    && CACHE_KEY="$(cat "${TAUT_CI_ENV_PREFIX}/share/taut/taut_cache_key")" \
+    && printf '{\n  "format": "taut-ci-env-container-v1",\n  "taut_version": "%s",\n  "kova_version": "%s",\n  "taut_lean_sha": "%s",\n  "taut_kit_sha": "%s",\n  "lean_version": "%s",\n  "taut_cache_key": "%s"\n}\n' \
+        "${TAUT_VERSION}" "${KOVA_VERSION}" "${TAUT_LEAN_SHA}" "${TAUT_KIT_SHA}" "${LEAN_VERSION}" "${CACHE_KEY}" \
+        > "${TAUT_CI_ENV_PREFIX}/share/taut/bundle_info.json" \
     && chmod -R a+rX "${TAUT_CI_ENV_PREFIX}"
 
 # 5. Built-in fail-closed smoke verification of every bundled tool & cache artifact.
