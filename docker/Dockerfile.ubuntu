@@ -5,6 +5,8 @@
 ARG UBUNTU_BASE=ubuntu:24.04
 FROM ${UBUNTU_BASE}
 
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+
 ARG TARGETARCH
 ARG TAUT_CI_ENV_PREFIX=/opt/taut-ci-env
 
