@@ -82,16 +82,18 @@ pub pure fn is_semver_tag(s Text) bool
 }
 
 pub record ToolArchivePin {
-    pub version             Text
-    pub repo                Text
-    pub amd64_archive       Text
-    pub amd64_sha256        Text
-    pub arm64_archive       Text
-    pub arm64_sha256        Text
-    pub macos_arm64_archive Text
-    pub macos_arm64_sha256  Text
-    pub windows_x64_archive Text
-    pub windows_x64_sha256  Text
+    pub version               Text
+    pub repo                  Text
+    pub amd64_archive         Text
+    pub amd64_sha256          Text
+    pub arm64_archive         Text
+    pub arm64_sha256          Text
+    pub macos_arm64_archive   Text
+    pub macos_arm64_sha256    Text
+    pub windows_x64_archive   Text
+    pub windows_x64_sha256    Text
+    pub windows_arm64_archive Text
+    pub windows_arm64_sha256  Text
 }
 
 pub record TautLeanPin {
@@ -107,13 +109,15 @@ pub record TautLeanPin {
 }
 
 pub record Z3Pin {
-    pub version             Text
-    pub release_tag         Text
-    pub repo                Text
-    pub macos_arm64_archive Text
-    pub macos_arm64_sha256  Text
-    pub windows_x64_archive Text
-    pub windows_x64_sha256  Text
+    pub version               Text
+    pub release_tag           Text
+    pub repo                  Text
+    pub macos_arm64_archive   Text
+    pub macos_arm64_sha256    Text
+    pub windows_x64_archive   Text
+    pub windows_x64_sha256    Text
+    pub windows_arm64_archive Text
+    pub windows_arm64_sha256  Text
 }
 
 pub record TautKitPin {
@@ -181,6 +185,8 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
     let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", ctx)?
     let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", ctx)?
     let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", ctx)?
+    let windows_arm64_archive = require_nonempty_str(obj, "windows_arm64_archive", ctx)?
+    let windows_arm64_sha256 = require_nonempty_str(obj, "windows_arm64_sha256", ctx)?
     if !is_lower_hex_str(amd64_sha256, 64) {
         return Err(f"{ctx}: amd64_sha256 must be 64 lowercase hex chars")
     }
@@ -193,13 +199,20 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
     if !is_lower_hex_str(windows_x64_sha256, 64) {
         return Err(f"{ctx}: windows_x64_sha256 must be 64 lowercase hex chars")
     }
+    if !is_lower_hex_str(windows_arm64_sha256, 64) {
+        return Err(f"{ctx}: windows_arm64_sha256 must be 64 lowercase hex chars")
+    }
     if !amd64_archive.contains(version) || !arm64_archive.contains(version)
         || !macos_arm64_archive.contains(version) || !windows_x64_archive.contains(version)
+        || !windows_arm64_archive.contains(version)
     {
         return Err(f"{ctx}: archive filenames must match version '{version}'")
     }
     if !windows_x64_archive.ends_with(".zip") {
         return Err(f"{ctx}: windows_x64_archive '{windows_x64_archive}' must be a .zip archive")
+    }
+    if !windows_arm64_archive.ends_with(".zip") {
+        return Err(f"{ctx}: windows_arm64_archive '{windows_arm64_archive}' must be a .zip archive")
     }
     Ok(ToolArchivePin {
             version,
@@ -212,6 +225,8 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
             macos_arm64_sha256,
             windows_x64_archive,
             windows_x64_sha256,
+            windows_arm64_archive,
+            windows_arm64_sha256,
     })
 }
 
@@ -223,14 +238,19 @@ pure fn parse_z3_pin(obj json.JsonValue) Result[Z3Pin, Text] {
     let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", "z3")?
     let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", "z3")?
     let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", "z3")?
+    let windows_arm64_archive = require_nonempty_str(obj, "windows_arm64_archive", "z3")?
+    let windows_arm64_sha256 = require_nonempty_str(obj, "windows_arm64_sha256", "z3")?
     if !is_lower_hex_str(macos_arm64_sha256, 64) {
         return Err("z3: macos_arm64_sha256 must be 64 lowercase hex chars")
     }
     if !is_lower_hex_str(windows_x64_sha256, 64) {
         return Err("z3: windows_x64_sha256 must be 64 lowercase hex chars")
     }
+    if !is_lower_hex_str(windows_arm64_sha256, 64) {
+        return Err("z3: windows_arm64_sha256 must be 64 lowercase hex chars")
+    }
     if !release_tag.contains(version) || !macos_arm64_archive.contains(version)
-        || !windows_x64_archive.contains(version)
+        || !windows_x64_archive.contains(version) || !windows_arm64_archive.contains(version)
     {
         return Err(f"z3: release_tag and archives must match version '{version}'")
     }
@@ -242,6 +262,8 @@ pure fn parse_z3_pin(obj json.JsonValue) Result[Z3Pin, Text] {
             macos_arm64_sha256,
             windows_x64_archive,
             windows_x64_sha256,
+            windows_arm64_archive,
+            windows_arm64_sha256,
     })
 }
 
@@ -511,8 +533,13 @@ impl EnvManifest {
         let required = [
             "macos-latest",
             "windows-2025",
+            "windows-11-arm",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "./actions/windows-defender-exclude",
+            "slim-flat-v1",
+            "Assert-SlimWindowsBundle",
             "SHA256SUMS.txt",
             "bundle-manifest.json",
             "shasum -a 256",
@@ -531,11 +558,14 @@ impl EnvManifest {
             ".bundle_tag",
             ".taut.macos_arm64_sha256",
             ".taut.windows_x64_sha256",
+            ".taut.windows_arm64_sha256",
             ".kova.macos_arm64_sha256",
             ".kova.windows_x64_sha256",
+            ".kova.windows_arm64_sha256",
             ".taut_lean.macos_arm64_sha256",
             ".z3.macos_arm64_sha256",
             ".z3.windows_x64_sha256",
+            ".z3.windows_arm64_sha256",
             ".taut_kit.commit_sha",
             self.taut_kit.commit_sha,
         ]
@@ -551,6 +581,37 @@ impl EnvManifest {
             || workflow.contains("\"bin\\tautc-stage0.exe\"")
         {
             errs.push("Desktop workflow policy violation: tautc-stage0 must remain optional (absent in v0.9.0-next.1+)")
+        }
+        if workflow.contains("$Stage\\lib\\kova.lib") || workflow.contains("$Stage\\include\\kova.h")
+            || workflow.contains("$Stage\\bin\\tautc-pure.exe")
+        {
+            errs.push("Desktop workflow policy violation: slim Windows bundle must not copy static kova.lib, kova.h, or duplicate tautc-pure.exe")
+        }
+        errs
+    }
+
+    pub pure fn check_windows_defender_action(action_yml Text) List[Text]
+        ensures result.len() >= 0
+    {
+        var errs List[Text] = []
+        let required = [
+            "using: composite",
+            "runner.os == 'Windows'",
+            "Add-MpPreference",
+            "-ExclusionPath",
+            "-ErrorAction SilentlyContinue",
+            "RUNNER_TEMP",
+            "RUNNER_TOOL_CACHE",
+            "GITHUB_WORKSPACE",
+            "LOCALAPPDATA",
+            "C:\\t",
+            "C:\\taut-ci-z3",
+            "exit 0",
+        ]
+        for _, needle in required {
+            if !action_yml.contains(needle) {
+                errs.push(f"Windows Defender action sync failure: missing `{needle}`")
+            }
         }
         errs
     }
@@ -669,6 +730,19 @@ impl RepoValidator {
             }
             Err(e) => {
                 errs.push(f"cannot read `{desktop_wf_path}`: {e.message()}")
+            }
+        }
+
+        let defender_action_path = f"{self.root_dir}/actions/windows-defender-exclude/action.yml"
+        match fs.read(defender_action_path) {
+            Ok(act) => {
+                let a_errs = EnvManifest.check_windows_defender_action(act)
+                for _, e in a_errs {
+                    errs.push(e)
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{defender_action_path}`: {e.message()}")
             }
         }
 

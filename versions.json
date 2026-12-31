@@ -16,7 +16,9 @@
     "macos_arm64_archive": "taut-v0.8.0-aarch64-apple-darwin.tar.gz",
     "macos_arm64_sha256": "50aeec9712cb2636a7285db7d16fbff94418ad0a0c9a1f060a6fe2a5abbc09cc",
     "windows_x64_archive": "taut-v0.8.0-x86_64-pc-windows-msvc.zip",
-    "windows_x64_sha256": "d505ec9b047437292d57435925be70684a924a58b2c8caa4ae4bd49f35d2db2e"
+    "windows_x64_sha256": "d505ec9b047437292d57435925be70684a924a58b2c8caa4ae4bd49f35d2db2e",
+    "windows_arm64_archive": "taut-v0.8.0-aarch64-pc-windows-msvc.zip",
+    "windows_arm64_sha256": "05d4bb1d0d9e9d732ee54f62d0492a43f115b389d49795a0a5b34e75e60ef422"
   },
   "kova": {
     "version": "v1.6.0",
@@ -28,7 +30,9 @@
     "macos_arm64_archive": "kova-v1.6.0-universal-apple-darwin.tar.gz",
     "macos_arm64_sha256": "bb02393a54df76bd103d031ff99101fc2d191744ec330670a9b1f6b9b6332eb8",
     "windows_x64_archive": "kova-v1.6.0-x86_64-pc-windows-msvc.zip",
-    "windows_x64_sha256": "9dec97d2a073e43bf43e116cf24baaf06e1445026227f0114c774490de12b8cb"
+    "windows_x64_sha256": "9dec97d2a073e43bf43e116cf24baaf06e1445026227f0114c774490de12b8cb",
+    "windows_arm64_archive": "kova-v1.6.0-aarch64-pc-windows-msvc.zip",
+    "windows_arm64_sha256": "7c6c25ab4d817f375091b6c641a3ee247ba09e1894a419892fce20d548ec9c72"
   },
   "taut_lean": {
     "release_tag": "nightly",
@@ -48,7 +52,9 @@
     "macos_arm64_archive": "z3-5.5.0-arm64-osx-13.3.zip",
     "macos_arm64_sha256": "ee0afc8a316653cf3b81a6aeb715d69fe910b761465d2e9f0d8d42de2e6bc44b",
     "windows_x64_archive": "z3-5.5.0-x64-win.zip",
-    "windows_x64_sha256": "973a2821a7df4e4f2df78ca689f8380cad98a7a119f4449f80aa141d6001ee5a"
+    "windows_x64_sha256": "973a2821a7df4e4f2df78ca689f8380cad98a7a119f4449f80aa141d6001ee5a",
+    "windows_arm64_archive": "z3-5.5.0-arm64-win.zip",
+    "windows_arm64_sha256": "1247efe202c630ca7661dd8772d28f4af1cf4c230c74a074c6566019fdff4289"
   },
   "taut_kit": {
     "version": "0.8.0",
