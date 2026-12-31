@@ -1,8 +1,8 @@
 # `taut-ci-env` — Prebuilt Cross-OS CI Environments for `taut-lang`
 
 100% Pure-Taut-governed (`0` Python files) prebuilt CI environments across **all 3 OSes**:
-- **Linux (`linux/amd64` + `linux/arm64`)**: Multi-arch Ubuntu 24.04 GHCR container images (`ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0`) built strictly on Ubuntu runners (`build-images.yml`, zero macOS waste).
-- **macOS ARM64 (`aarch64-apple-darwin`) & Windows x86_64 (`x86_64-pc-windows-msvc`)**: Relocatable SHA-256-verified GitHub Release bundles (`v2026.12-taut0.8.0-kova1.4.0-lean4.36.0` + rolling `latest`), built ONLY on `v*` tags, weekly Monday 06:00 UTC schedule, or manual `workflow_dispatch` (`build-desktop-bundles.yml` — **never** on `pull_request` or routine `push: main`).
+- **Linux (`linux/amd64` + `linux/arm64`)**: Multi-arch Ubuntu 24.04 GHCR container images (`ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.6.0-lean4.36.0`) built strictly on Ubuntu runners (`build-images.yml`, zero macOS waste).
+- **macOS ARM64 (`aarch64-apple-darwin`) & Windows x86_64 (`x86_64-pc-windows-msvc`)**: Relocatable SHA-256-verified GitHub Release bundles (`v2026.12-taut0.8.0-kova1.6.0-lean4.36.0` + rolling `latest`), built ONLY on `v*` tags, weekly Monday 06:00 UTC schedule, or manual `workflow_dispatch` (`build-desktop-bundles.yml` — **never** on `pull_request` or routine `push: main`).
 
 Together with `taut-lang/taut-kit/.github/actions/setup-taut-kova`, `taut-lang/*` workflows drop environment setup from 3–5 minutes to `< 2s` (Linux container) / `< 10s` (macOS & Windows bundles) and stay well under the `<= 10m` CI target.
 
@@ -13,9 +13,9 @@ All versions and SHA-256 checksums are pinned in [`versions.json`](versions.json
 | Component | Version / Pin | Linux GHCR (`/opt/taut-ci-env`) | macOS ARM64 (`.tar.gz`) | Windows x86_64 (`.zip`) |
 |---|---|---|---|---|
 | `taut` (`+ tautc`, `std/`) | `v0.8.0` (SHA-256 verified) | `bin/taut`, `bin/tautc`, `share/taut/std` | `bin/taut`, `bin/tautc`, `share/taut/std` | `bin/taut.exe`, `bin/tautc.exe`, `share/taut/std` |
-| Pre-warmed `std_meta` | Pre-warmed at build time | `share/taut/std_meta` | `share/taut/std_meta` | `share/taut/std_meta` |
-| `kova` + shared lib | `v1.4.0` (SHA-256 verified) | `bin/kova`, `lib/libkova.so` | `bin/kova`, `lib/libkova.dylib` | `bin/kova.exe`, `lib/kova.dll` |
-| `taut-lean` | `nightly` @ `32a0cbb5f23f` | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean.exe` (pinned SHA + embedded `.tolean`) |
+| Pre-warmed `std` cache | Pre-warmed at build time (`std_meta` / `.tautpkg`) | `share/taut/{std_meta,tautpkg}` | `share/taut/{std_meta,tautpkg}` | `share/taut/{std_meta,tautpkg}` |
+| `kova` + shared lib | `v1.6.0` (SHA-256 verified) | `bin/kova`, `lib/libkova.so` | `bin/kova`, `lib/libkova.dylib` | `bin/kova.exe`, `lib/kova.dll` |
+| `taut-lean` | `nightly` @ `947dc70b459f` | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean` (SHA-256 verified) | `bin/taut-lean.exe` (pinned SHA + embedded `.tolean`) |
 | `lint_style` (`taut-kit`) | `0.8.0` @ `dc8625c4ee48` (`--backend kova --opt O2`) | `bin/lint_style` | `bin/lint_style` | `bin/lint_style.exe` |
 | SMT Solvers (`z3`) | `5.5.0` (desktop SHA-256 verified) | `/usr/bin/z3`, `cvc5` | `bin/z3` (`5.5.0`, standalone) | `bin/z3.exe` (`5.5.0` + runtime DLLs) |
 | Lean 4 (`elan`) | `leanprover/lean4:v4.36.0` | `elan/bin/{lean,lake}` | Optional via `install-lean: 'true'` | N/A |
@@ -32,7 +32,7 @@ jobs:
   linux-ci:
     runs-on: ubuntu-24.04 # or ubuntu-24.04-arm (same multi-arch image!)
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.6.0-lean4.36.0
       # For hermetic pinning, use: ghcr.io/taut-lang/taut-ci-env@sha256:<digest>
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
 
 ### 2. macOS ARM64 (`macos-latest`) & Windows x86_64 (`windows-2025`) — 1-Shot Desktop Prebuilt Bundle (`ci-env-tag`)
 
-Pass `ci-env-tag` (either rolling `'latest'` or pinned `'v2026.12-taut0.8.0-kova1.4.0-lean4.36.0'`) to `setup-taut-kova`. It downloads the single SHA-256-verified archive from `taut-lang/taut-ci-env` Releases (cached across runs via `actions/cache`), wires `taut`, `tautc`, `kova`, `libkova`/`kova.dll`, `taut-lean`, `lint_style`, `z3`, and pre-warmed `std_meta`, and falls back cleanly to per-tool installation if `ci-env-fallback: 'true'` (default):
+Pass `ci-env-tag` (either rolling `'latest'` or pinned `'v2026.12-taut0.8.0-kova1.6.0-lean4.36.0'`) to `setup-taut-kova`. It downloads the single SHA-256-verified archive from `taut-lang/taut-ci-env` Releases (cached across runs via `actions/cache`), wires `taut`, `tautc`, `kova`, `libkova`/`kova.dll`, `taut-lean`, `lint_style`, `z3`, and pre-warmed `std_meta`, and falls back cleanly to per-tool installation if `ci-env-fallback: 'true'` (default):
 
 ```yaml
 jobs:
@@ -79,7 +79,7 @@ jobs:
         id: tc
         uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@<taut-kit-sha>
         with:
-          ci-env-tag: 'v2026.12-taut0.8.0-kova1.4.0-lean4.36.0' # or 'latest'
+          ci-env-tag: 'v2026.12-taut0.8.0-kova1.6.0-lean4.36.0' # or 'latest'
           require-libkova: 'true'
           install-taut-lean: 'true'
 
@@ -93,7 +93,7 @@ jobs:
 
 ## Release Bundle Assets
 
-Each desktop release tag (e.g. `v2026.12-taut0.8.0-kova1.4.0-lean4.36.0` and rolling `latest`) publishes:
+Each desktop release tag (e.g. `v2026.12-taut0.8.0-kova1.6.0-lean4.36.0` and rolling `latest`) publishes:
 - `taut-ci-env-<tag>-aarch64-apple-darwin.tar.gz`
 - `taut-ci-env-<tag>-x86_64-pc-windows-msvc.zip`
 - `SHA256SUMS.txt`
@@ -106,7 +106,7 @@ Zero Python is used anywhere in this repository. Validate `versions.json`, Docke
 ```bash
 taut fmt --check tools
 taut check tools/ci_env/main.taut
-taut test --backend kova tools/ci_env/ci_env_test.taut
+taut test --backend kova tools/ci_env
 taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check && ./build/ci_env_check --root .
 lint_style --strict --deny-warnings --max-file-loc 1450 --dag-config arch_dag.txt .
 ```

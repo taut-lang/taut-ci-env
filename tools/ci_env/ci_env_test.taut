@@ -13,7 +13,8 @@ fn test_live_repo_validation_pass() {
             assert m.bundle_tag == f"v{m.image_tag}"
             assert m.prefix == "/opt/taut-ci-env"
             assert m.taut.version == "v0.8.0"
-            assert m.kova.version == "v1.4.0"
+            assert m.kova.version == "v1.6.0"
+            assert m.taut_lean.commit_sha == "947dc70b459f590df3b432a4bfc411bd07064cef"
             assert m.z3.version == "5.5.0"
             assert m.taut_kit.version == "0.8.0"
             assert m.lean.version == "4.36.0"
@@ -44,16 +45,30 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     assert !is_lower_hex_str("4DEAAD4F4ADE338A5D77393B6798E339063CD21964BDC97D926D6CC718DA051B", 64)
     assert is_lower_hex_str("4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b", 64)
     assert is_semver_tag("v0.8.0")
+    assert is_semver_tag("v1.6.0")
+    assert is_semver_tag("v0.9.0-next.1")
+    assert is_semver_tag("v0.9.0-rc.1")
     assert !is_semver_tag("0.8.0")
     assert !is_semver_tag("v0.8")
+    assert !is_semver_tag("v..123")
+    assert !is_semver_tag("v0.9.0-")
+    assert !is_semver_tag("v0.9.0-.1")
+    assert !is_semver_tag("v0.9.0-next.")
+    assert !is_semver_tag("v0.9.0-next..1")
+    assert !is_semver_tag("v0.9.0-bad!")
+    assert !is_semver_tag("v0.9-next.1")
 
     // 2. Rejects tampered Linux & Desktop SHA-256 digests in versions.json
     let Ok(raw_versions) = fs.read("versions.json") else {
         assert false
         return
     }
+    let Ok(manifest) = EnvManifest.parse(raw_versions) else {
+        assert false
+        return
+    }
     let bad_sha = raw_versions.replace_all(
-        "4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b",
+        manifest.taut.amd64_sha256,
         "not-a-valid-sha256",
     )
     match EnvManifest.parse(bad_sha) {
@@ -65,7 +80,7 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
         }
     }
     let bad_win_z3 = raw_versions.replace_all(
-        "973a2821a7df4e4f2df78ca689f8380cad98a7a119f4449f80aa141d6001ee5a",
+        manifest.z3.windows_x64_sha256,
         "bad-z3-digest",
     )
     match EnvManifest.parse(bad_win_z3) {
@@ -78,17 +93,22 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     }
 
     // 3. Detects Dockerfile version drift
-    let Ok(manifest) = EnvManifest.parse(raw_versions) else {
-        assert false
-        return
-    }
     let Ok(raw_df) = fs.read("docker/Dockerfile.ubuntu") else {
         assert false
         return
     }
-    let drifted_df = raw_df.replace_all("ARG TAUT_VERSION=v0.8.0", "ARG TAUT_VERSION=v0.7.0")
+    let drifted_df = raw_df.replace_all(
+        f"ARG TAUT_VERSION={manifest.taut.version}",
+        "ARG TAUT_VERSION=v0.7.0",
+    )
     let df_errs = manifest.check_dockerfile_sync(drifted_df)
     assert df_errs.len() >= 1
+
+    let no_tautpkg_df = raw_df.replace_all("tautpkg", "removed_pkg")
+    assert manifest.check_dockerfile_sync(no_tautpkg_df).len() >= 1
+
+    let req_stage0_df = f"{raw_df}\n# test -x \"${{TAUT_CI_ENV_PREFIX}}/bin/tautc-stage0\"\n"
+    assert manifest.check_dockerfile_sync(req_stage0_df).len() >= 1
 
     // 4. Detects forbidden macOS runner in build-images.yml
     let Ok(raw_wf) = fs.read(".github/workflows/build-images.yml") else {
@@ -141,6 +161,12 @@ fn test_negative_controls_digests_sync_workflow_and_firewall() {
     )
     let dk_errs = manifest.check_desktop_workflow_sync(drifted_kit)
     assert dk_errs.len() >= 1
+
+    let legacy_smoke = raw_dwf.replace_all("pub fn main() {", "pub fn main() Int {")
+    assert manifest.check_desktop_workflow_sync(legacy_smoke).len() >= 1
+
+    let no_tautpkg_dwf = raw_dwf.replace_all("tautpkg", "removed_pkg")
+    assert manifest.check_desktop_workflow_sync(no_tautpkg_dwf).len() >= 1
 
     // 6. PUBLIC firewall detects local paths, private repo names, and tokens
     let leak_home = "path=" ++ "/" ++ "Users/dev/secret"

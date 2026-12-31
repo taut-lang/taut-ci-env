@@ -63,7 +63,7 @@ jobs:
           set -euo pipefail
           taut fmt --check tools
           taut check tools/ci_env/main.taut
-          taut test --backend kova tools/ci_env/ci_env_test.taut
+          taut test --backend kova tools/ci_env
           mkdir -p build
           taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
           ./build/ci_env_check --root .
@@ -165,6 +165,7 @@ jobs:
           docker run --rm "taut-ci-env:smoke-${{ matrix.arch_slug }}" bash -euo pipefail -c '
             echo "=== Arch: $(uname -m) ==="
             taut --version
+            if [ -x /opt/taut-ci-env/bin/tautc ]; then tautc --help >/dev/null; fi
             kova --version
             (taut-lean --version 2>/dev/null || taut-lean --help | head -n 2)
             lint_style --version
@@ -176,6 +177,9 @@ jobs:
             test -f /opt/taut-ci-env/lib/libkova.so
             test -d /opt/taut-ci-env/share/taut/std
             test -d /opt/taut-ci-env/share/taut/std_meta
+            if taut --help 2>&1 | grep -Fq "precompile-std"; then
+              test -f /opt/taut-ci-env/share/taut/tautpkg/std_index.tpkgidx
+            fi
             echo "taut_cache_key=$(cat /opt/taut-ci-env/share/taut/taut_cache_key)"
           '
 

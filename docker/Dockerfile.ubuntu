@@ -14,14 +14,14 @@ ARG TAUT_VERSION=v0.8.0
 ARG TAUT_SHA256_AMD64=4deaad4f4ade338a5d77393b6798e339063cd21964bdc97d926d6cc718da051b
 ARG TAUT_SHA256_ARM64=5b999fb35ef88a92de4d36dc69775364ab0c68e14f08ba4737d94bb8f2b4d8ff
 
-ARG KOVA_VERSION=v1.4.0
-ARG KOVA_SHA256_AMD64=b0a845569ebf79c396e69ed32a9b46dbdf3759a6557d23849e8f304b1ec22b47
-ARG KOVA_SHA256_ARM64=811f77d4ff93650aba308f795c8f4e0f56fc3c3b5c4f4ba4b57df7baf1a240d4
+ARG KOVA_VERSION=v1.6.0
+ARG KOVA_SHA256_AMD64=23229466fb32cf74ff75a050471b86ca70de773ded2a38eb09bcf4c096ddaa64
+ARG KOVA_SHA256_ARM64=db077ca0b26c376906b6830c046f86371da2ed6fcec4a97b36e823074b6011b5
 
 ARG TAUT_LEAN_TAG=nightly
-ARG TAUT_LEAN_SHA=32a0cbb5f23f89060ccd8969bae1d82cc8685e31
-ARG TAUT_LEAN_SHA256_AMD64=867495d638b3a4715891dc5041fa8a71259f38e5d27d2218ecfa2896e6bbc033
-ARG TAUT_LEAN_SHA256_ARM64=2d6ff354854667a8622913c10a6b7d39918e7adb2869a2d36c47bef76f97a0bd
+ARG TAUT_LEAN_SHA=947dc70b459f590df3b432a4bfc411bd07064cef
+ARG TAUT_LEAN_SHA256_AMD64=6d869059b70ecdc8e1c3708fc31c8f8350bcb2bc7eac9f20d7d39ff2081dfbb1
+ARG TAUT_LEAN_SHA256_ARM64=5bc1588bbfaa0df7cca39f33020b4845b0df4a3d4ac6f71cce491b9a3a5dc1a1
 
 ARG TAUT_KIT_SHA=dc8625c4ee480b72248f823da0a07254e0cea048
 ARG LEAN_VERSION=leanprover/lean4:v4.36.0
@@ -119,24 +119,24 @@ RUN set -euo pipefail \
     && resolve_or_verify_sha "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}" "${TAUT_ARC}" "${TAUT_SHA}" "${WORK}/taut.tar.gz" \
     && mkdir -p "${WORK}/taut" \
     && tar -xzf "${WORK}/taut.tar.gz" -C "${WORK}/taut" \
-    && TAUT_BIN="$(find "${WORK}/taut" -type f -path '*/bin/taut' | head -n 1)" \
-    && TAUTC_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc' | head -n 1 || true)" \
-    && TAUTC_STAGE0_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc-stage0' | head -n 1 || true)" \
-    && STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1)" \
+    && TAUT_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/taut' | head -n 1 || true)" \
+    && TAUTC_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc' | head -n 1 || true)" \
+    && TAUTC_STAGE0_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc-stage0' | head -n 1 || true)" \
+    && STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1 || true)" \
     && test -n "${TAUT_BIN}" && test -n "${STD_SRC}" \
-    && cp "${TAUT_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/taut" \
+    && cp -L "${TAUT_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/taut" \
     && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/taut" \
     && if [ -n "${TAUTC_BIN}" ]; then \
-        cp "${TAUTC_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc"; \
+        cp -L "${TAUTC_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc"; \
         chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/tautc"; \
         ln -sf tautc "${TAUT_CI_ENV_PREFIX}/bin/tautc-pure"; \
        fi \
     && if [ -n "${TAUTC_STAGE0_BIN}" ]; then \
-        cp "${TAUTC_STAGE0_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0"; \
+        cp -L "${TAUTC_STAGE0_BIN}" "${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0"; \
         chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0"; \
        fi \
     && cp -R "${STD_SRC}" "${TAUT_CI_ENV_PREFIX}/share/taut/std" \
-    && for sub in std_meta api targets skills packages; do \
+    && for sub in std_meta tautpkg api targets skills packages; do \
         FOUND_SUB="$(find "${WORK}/taut" -type d -path "*/share/taut/${sub}" | head -n 1 || true)"; \
         if [ -n "${FOUND_SUB}" ]; then cp -R "${FOUND_SUB}" "${TAUT_CI_ENV_PREFIX}/share/taut/${sub}"; fi; \
        done \
@@ -168,11 +168,19 @@ RUN set -euo pipefail \
     && cp "${TL_BIN_SRC}" "${TAUT_CI_ENV_PREFIX}/bin/taut-lean" \
     && chmod 0755 "${TAUT_CI_ENV_PREFIX}/bin/taut-lean"
 
-# 4. Pre-warm std/ + std_meta caches into /opt/taut-ci-env/share/taut/std_meta and build pinned lint_style.
+# 4. Pre-warm std/ caches (Pure-Taut `.tautpkg` on v0.9.0-next.1+, legacy `std_meta` on v0.8.0) and build pinned lint_style.
 RUN set -euo pipefail \
-    && rm -rf "${TAUT_STD_META_DIR}" \
-    && mkdir -p "${TAUT_STD_META_DIR}" \
-    && taut check --prewarm-std-cache "${TAUT_STD_META_DIR}" \
+    && if taut --help 2>&1 | grep -Fq "precompile-std"; then \
+        mkdir -p "${TAUT_STD_META_DIR}" "${TAUT_CI_ENV_PREFIX}/share/taut/tautpkg"; \
+        if [ ! -f "${TAUT_CI_ENV_PREFIX}/share/taut/tautpkg/std_index.tpkgidx" ]; then \
+            taut pkg precompile-std --std "${TAUT_STD_DIR}" --out-dir "${TAUT_CI_ENV_PREFIX}/share/taut/tautpkg" --opt O2; \
+        fi; \
+        test -f "${TAUT_CI_ENV_PREFIX}/share/taut/tautpkg/std_index.tpkgidx"; \
+       else \
+        rm -rf "${TAUT_STD_META_DIR}"; \
+        mkdir -p "${TAUT_STD_META_DIR}"; \
+        taut check --prewarm-std-cache "${TAUT_STD_META_DIR}"; \
+       fi \
     && WORK="$(mktemp -d)" \
     && trap 'rm -rf "${WORK}"' EXIT \
     && git -C "${WORK}" init -q \
@@ -198,6 +206,7 @@ RUN set -euo pipefail \
 # 5. Built-in fail-closed smoke verification of every bundled tool & cache artifact.
 RUN set -euo pipefail \
     && taut --version \
+    && if [ -x "${TAUT_CI_ENV_PREFIX}/bin/tautc" ]; then tautc --help >/dev/null; fi \
     && kova --version \
     && (taut-lean --version 2>/dev/null || taut-lean --help | head -n 2) \
     && lint_style --version \
@@ -209,4 +218,7 @@ RUN set -euo pipefail \
     && test -f "${TAUT_LIBKOVA}" \
     && test -d "${TAUT_STD_DIR}" \
     && test -d "${TAUT_STD_META_DIR}" \
+    && if taut --help 2>&1 | grep -Fq "precompile-std"; then \
+        test -f "${TAUT_CI_ENV_PREFIX}/share/taut/tautpkg/std_index.tpkgidx"; \
+       fi \
     && test -s "${TAUT_CI_ENV_PREFIX}/share/taut/taut_cache_key"

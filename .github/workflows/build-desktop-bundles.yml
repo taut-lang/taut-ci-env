@@ -88,7 +88,7 @@ jobs:
           fi
           taut fmt --check tools
           taut check tools/ci_env/main.taut
-          taut test --backend kova tools/ci_env/ci_env_test.taut
+          taut test --backend kova tools/ci_env
           mkdir -p build
           taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
           ./build/ci_env_check --root .
@@ -236,28 +236,28 @@ jobs:
             echo "SHA-256 VERIFIED: ${archive} (${actual:0:16}...)"
           }
 
-          # 1. Install SHA-256-verified taut (+ tautc, tautc-stage0, std/, api/, targets/, skills/, packages/)
+          # 1. Install SHA-256-verified taut (+ tautc, optional tautc-stage0, std/, tautpkg/, api/, targets/, skills/, packages/)
           resolve_and_verify_sha "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}" "${TAUT_ARC}" "${TAUT_SHA}" "${WORK}/taut.tar.gz"
           mkdir -p "${WORK}/taut"
           tar -xzf "${WORK}/taut.tar.gz" -C "${WORK}/taut"
-          TAUT_BIN="$(find "${WORK}/taut" -type f -path '*/bin/taut' | head -n 1)"
-          TAUTC_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc' | head -n 1 || true)"
-          TAUTC_STAGE0_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc-stage0' | head -n 1 || true)"
-          STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1)"
+          TAUT_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/taut' | head -n 1 || true)"
+          TAUTC_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc' | head -n 1 || true)"
+          TAUTC_STAGE0_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc-stage0' | head -n 1 || true)"
+          STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1 || true)"
           test -n "${TAUT_BIN}" && test -n "${STD_SRC}"
-          cp "${TAUT_BIN}" "${STAGE}/bin/taut"
+          cp -L "${TAUT_BIN}" "${STAGE}/bin/taut"
           chmod 0755 "${STAGE}/bin/taut"
           if [ -n "${TAUTC_BIN}" ]; then
-            cp "${TAUTC_BIN}" "${STAGE}/bin/tautc"
+            cp -L "${TAUTC_BIN}" "${STAGE}/bin/tautc"
             chmod 0755 "${STAGE}/bin/tautc"
             ln -sf tautc "${STAGE}/bin/tautc-pure"
           fi
           if [ -n "${TAUTC_STAGE0_BIN}" ]; then
-            cp "${TAUTC_STAGE0_BIN}" "${STAGE}/bin/tautc-stage0"
+            cp -L "${TAUTC_STAGE0_BIN}" "${STAGE}/bin/tautc-stage0"
             chmod 0755 "${STAGE}/bin/tautc-stage0"
           fi
           cp -R "${STD_SRC}" "${STAGE}/share/taut/std"
-          for sub in std_meta api targets skills packages; do
+          for sub in std_meta tautpkg api targets skills packages; do
             FOUND_SUB="$(find "${WORK}/taut" -type d -path "*/share/taut/${sub}" | head -n 1 || true)"
             if [ -n "${FOUND_SUB}" ]; then
               cp -R "${FOUND_SUB}" "${STAGE}/share/taut/${sub}"
@@ -307,16 +307,24 @@ jobs:
           cp "${Z3_BIN_SRC}" "${STAGE}/bin/z3"
           chmod 0755 "${STAGE}/bin/z3"
 
-          # 5. Pre-warm std_meta cache using the bundled toolchain + Z3
+          # 5. Pre-warm std cache (Pure-Taut `.tautpkg` on v0.9.0-next.1+, legacy `std_meta` on v0.8.0)
           export PATH="${STAGE}/bin:${PATH}"
           export TAUT_STD_DIR="${STAGE}/share/taut/std"
           export TAUT_STD_META_DIR="${STAGE}/share/taut/std_meta"
           export KOVA_BIN="${STAGE}/bin/kova"
           export KOVA_LIBKOVA="${STAGE}/lib/libkova.dylib"
           export TAUT_LIBKOVA="${STAGE}/lib/libkova.dylib"
-          rm -rf "${TAUT_STD_META_DIR}"
-          mkdir -p "${TAUT_STD_META_DIR}"
-          "${STAGE}/bin/taut" check --prewarm-std-cache "${TAUT_STD_META_DIR}"
+          if "${STAGE}/bin/taut" --help 2>&1 | grep -Fq "precompile-std"; then
+            mkdir -p "${TAUT_STD_META_DIR}" "${STAGE}/share/taut/tautpkg"
+            if [ ! -f "${STAGE}/share/taut/tautpkg/std_index.tpkgidx" ]; then
+              "${STAGE}/bin/taut" pkg precompile-std --std "${TAUT_STD_DIR}" --out-dir "${STAGE}/share/taut/tautpkg" --opt O2
+            fi
+            test -f "${STAGE}/share/taut/tautpkg/std_index.tpkgidx"
+          else
+            rm -rf "${TAUT_STD_META_DIR}"
+            mkdir -p "${TAUT_STD_META_DIR}"
+            "${STAGE}/bin/taut" check --prewarm-std-cache "${TAUT_STD_META_DIR}"
+          fi
 
           # 6. Build pinned lint_style from taut-kit@TAUT_KIT_SHA
           KIT_SRC="${WORK}/taut-kit"
@@ -423,11 +431,14 @@ jobs:
             bash -euo pipefail -c '
               taut --version
               if [ -x "$(command -v tautc || true)" ]; then tautc --help >/dev/null; fi
+              if taut --help 2>&1 | grep -Fq "precompile-std"; then
+                test -f "'"${U}"'/share/taut/tautpkg/std_index.tpkgidx"
+              fi
               kova --version
               taut-lean --help >/dev/null
               lint_style --version
               z3 --version | grep -Fq "Z3 version '"${Z3_VERSION}"'"
-              printf "import std.os.io\npub fn main() Int {\n    io.println(\"macos-bundle-smoke-ok\")\n    0\n}\n" > "${HOME}/smoke.taut"
+              printf "import std.os.io\npub fn main() {\n    io.println(\"macos-bundle-smoke-ok\")\n}\n" > "${HOME}/smoke.taut"
               taut check "${HOME}/smoke.taut"
               taut build "${HOME}/smoke.taut" --backend kova --opt O2 -o "${HOME}/smoke_bin"
               "${HOME}/smoke_bin" | grep -Fq "macos-bundle-smoke-ok"
@@ -525,7 +536,7 @@ jobs:
             }
           }
 
-          # 1. Install SHA-256-verified taut.exe (+ tautc.exe, tautc-stage0.exe, std/, api/, targets/, skills/, packages/)
+          # 1. Install SHA-256-verified taut.exe (+ tautc.exe, optional tautc-stage0.exe, std/, tautpkg/, api/, targets/, skills/, packages/)
           Get-VerifiedArchive "https://github.com/taut-lang/taut/releases/download/$env:TAUT_VERSION" $env:TAUT_ARC $env:TAUT_SHA (Join-Path $Work "taut.zip")
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "taut.zip"), (Join-Path $Work "taut"))
           $tautBin = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "taut.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
@@ -542,7 +553,7 @@ jobs:
             Copy-Item $tautcStage0.FullName "$Stage\bin\tautc-stage0.exe"
           }
           Copy-Item -Recurse $stdDir.FullName "$Stage\share\taut\std"
-          foreach ($sub in @("std_meta", "api", "targets", "skills", "packages")) {
+          foreach ($sub in @("std_meta", "tautpkg", "api", "targets", "skills", "packages")) {
             $foundSub = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]$sub$" } | Select-Object -First 1
             if ($foundSub) {
               Copy-Item -Recurse $foundSub.FullName "$Stage\share\taut\$sub"
@@ -577,17 +588,29 @@ jobs:
             }
           }
 
-          # 4. Pre-warm std_meta cache using the bundled toolchain + Z3
+          # 4. Pre-warm std cache (Pure-Taut `.tautpkg` on v0.9.0-next.1+, legacy `std_meta` on v0.8.0)
           $env:PATH = "$Stage\bin;$env:PATH"
           $env:TAUT_STD_DIR = "$Stage\share\taut\std"
           $env:TAUT_STD_META_DIR = "$Stage\share\taut\std_meta"
           $env:KOVA_BIN = "$Stage\bin\kova.exe"
           $env:KOVA_LIBKOVA = "$Stage\lib\kova.dll"
           $env:TAUT_LIBKOVA = "$Stage\lib\kova.dll"
-          if (Test-Path "$Stage\share\taut\std_meta") { Remove-Item -Recurse -Force "$Stage\share\taut\std_meta" }
-          New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta" | Out-Null
-          & "$Stage\bin\taut.exe" check --prewarm-std-cache "$Stage\share\taut\std_meta"
-          if ($LASTEXITCODE -ne 0) { throw "taut check --prewarm-std-cache failed (exit $LASTEXITCODE)" }
+          $tautHelp = (& "$Stage\bin\taut.exe" --help 2>&1 | Out-String)
+          if ($tautHelp -match "precompile-std") {
+            New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta", "$Stage\share\taut\tautpkg" | Out-Null
+            if (-not (Test-Path "$Stage\share\taut\tautpkg\std_index.tpkgidx")) {
+              & "$Stage\bin\taut.exe" pkg precompile-std --std "$Stage\share\taut\std" --out-dir "$Stage\share\taut\tautpkg" --opt O2 --jobs 1
+              if ($LASTEXITCODE -ne 0) { throw "taut pkg precompile-std failed (exit $LASTEXITCODE)" }
+            }
+            if (-not (Test-Path "$Stage\share\taut\tautpkg\std_index.tpkgidx")) {
+              throw "missing precompiled share\taut\tautpkg\std_index.tpkgidx"
+            }
+          } else {
+            if (Test-Path "$Stage\share\taut\std_meta") { Remove-Item -Recurse -Force "$Stage\share\taut\std_meta" }
+            New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta" | Out-Null
+            & "$Stage\bin\taut.exe" check --prewarm-std-cache "$Stage\share\taut\std_meta"
+            if ($LASTEXITCODE -ne 0) { throw "taut check --prewarm-std-cache failed (exit $LASTEXITCODE)" }
+          }
 
           # 5. Build pinned lint_style.exe from taut-kit@TAUT_KIT_SHA
           $KitSrc = Join-Path $Work "taut-kit"
@@ -745,6 +768,10 @@ jobs:
           $env:TAUT_LEAN_BIN = "$U\bin\taut-lean.exe"
           & "$U\bin\taut.exe" --version; if ($LASTEXITCODE -ne 0) { throw "taut.exe smoke failed" }
           if (Test-Path "$U\bin\tautc.exe") { & "$U\bin\tautc.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "tautc.exe smoke failed" } }
+          $smokeHelp = (& "$U\bin\taut.exe" --help 2>&1 | Out-String)
+          if ($smokeHelp -match "precompile-std" -and -not (Test-Path "$U\share\taut\tautpkg\std_index.tpkgidx")) {
+            throw "Unpacked Windows bundle missing share\taut\tautpkg\std_index.tpkgidx"
+          }
           & "$U\bin\kova.exe" --version; if ($LASTEXITCODE -ne 0) { throw "kova.exe smoke failed" }
           & "$U\bin\taut-lean.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "taut-lean.exe smoke failed" }
           & "$U\bin\lint_style.exe" --version; if ($LASTEXITCODE -ne 0) { throw "lint_style.exe smoke failed" }
@@ -754,7 +781,7 @@ jobs:
           }
           $smokeSrc = Join-Path $Smoke "smoke.taut"
           $smokeBin = Join-Path $Smoke "smoke_bin.exe"
-          Write-Utf8NoBom $smokeSrc "import std.os.io`npub fn main() Int {`n    io.println(`"win-bundle-smoke-ok`")`n    0`n}`n"
+          Write-Utf8NoBom $smokeSrc "import std.os.io`npub fn main() {`n    io.println(`"win-bundle-smoke-ok`")`n}`n"
           & "$U\bin\taut.exe" check $smokeSrc; if ($LASTEXITCODE -ne 0) { throw "taut check smoke failed" }
           & "$U\bin\taut.exe" build $smokeSrc --backend kova --opt O2 -o $smokeBin; if ($LASTEXITCODE -ne 0) { throw "taut build smoke failed" }
           $runOut = (& $smokeBin | Out-String)
