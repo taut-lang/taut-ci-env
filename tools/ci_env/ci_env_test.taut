@@ -12,11 +12,11 @@ fn test_live_repo_validation_pass() {
             assert m.bundle_repo == "taut-lang/taut-ci-env"
             assert m.bundle_tag == f"v{m.image_tag}"
             assert m.prefix == "/opt/taut-ci-env"
-            assert m.taut.version == "v0.8.0"
+            assert m.taut.version == "v0.9.0-next.4"
             assert m.kova.version == "v1.6.0"
             assert m.taut_lean.commit_sha == "947dc70b459f590df3b432a4bfc411bd07064cef"
             assert m.z3.version == "5.5.0"
-            assert m.taut_kit.version == "0.8.0"
+            assert m.taut_kit.version == "0.9.0-next.4"
             assert m.lean.version == "4.36.0"
             assert is_lower_hex_str(m.taut.amd64_sha256, 64)
             assert is_lower_hex_str(m.taut.arm64_sha256, 64)

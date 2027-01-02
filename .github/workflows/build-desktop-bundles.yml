@@ -79,8 +79,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Taut & Kova Toolchain (taut-kit)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@dc8625c4ee480b72248f823da0a07254e0cea048
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3c1a12164f5a4308bd733f11e0390fa60d17b0ae
         with:
+          taut-release-tag: 'v0.9.0-next.4'
           require-libkova: 'true'
 
       - name: Zero-Python & Pure-Taut Validator Gate
@@ -679,6 +680,26 @@ jobs:
             $foundSub = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]$sub$" } | Select-Object -First 1
             if ($foundSub) {
               Copy-Item -Recurse $foundSub.FullName "$Stage\share\taut\$sub"
+            }
+          }
+          $winShimFile = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "win_spawn_shim.c" -File -Recurse | Select-Object -First 1
+          if ($winShimFile) {
+            Copy-Item $winShimFile.FullName "$Stage\share\taut\win_spawn_shim.c"
+            $shimDst = "$Stage\share\taut\win_spawn_shim.c"
+            $shimText = Get-Content -Raw -LiteralPath $shimDst
+            if ($shimText -notmatch '__mir_ptr_read8') {
+              $extraStubs = @(
+                'uint8_t __mir_ptr_read8(const void *p, int64_t off) { return ((const uint8_t *)p)[off]; }'
+                'uint16_t __mir_ptr_read16(const void *p, int64_t off) { return *(const uint16_t *)((const uint8_t *)p + off); }'
+                'uint64_t __mir_ptr_read64(const void *p, int64_t off) { return *(const uint64_t *)((const uint8_t *)p + off); }'
+                'void __mir_ptr_write8(void *p, int64_t off, uint8_t v) { ((uint8_t *)p)[off] = v; }'
+                'void __mir_ptr_write16(void *p, int64_t off, uint16_t v) { *(uint16_t *)((uint8_t *)p + off) = v; }'
+                'void __mir_ptr_write32(void *p, int64_t off, uint32_t v) { *(uint32_t *)((uint8_t *)p + off) = v; }'
+                'void __mir_ptr_write64(void *p, int64_t off, uint64_t v) { *(uint64_t *)((uint8_t *)p + off) = v; }'
+                '#endif /* _WIN32 */'
+              ) -join "`n"
+              $shimText = $shimText -replace '#endif /\* _WIN32 \*/\s*$', $extraStubs
+              Set-Content -LiteralPath $shimDst -Value $shimText -NoNewline -Encoding utf8
             }
           }
 
