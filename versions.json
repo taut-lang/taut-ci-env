@@ -1,24 +1,24 @@
 {
   "schema_version": 1,
   "image_repo": "ghcr.io/taut-lang/taut-ci-env",
-  "image_tag": "2026.12-taut0.9.0-next.4-kova1.6.0-lean4.36.0",
+  "image_tag": "2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0",
   "bundle_repo": "taut-lang/taut-ci-env",
-  "bundle_tag": "v2026.12-taut0.9.0-next.4-kova1.6.0-lean4.36.0",
+  "bundle_tag": "v2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0",
   "ubuntu_base": "ubuntu:24.04",
   "prefix": "/opt/taut-ci-env",
   "taut": {
-    "version": "v0.9.0-next.4",
+    "version": "v0.9.0-next.5",
     "repo": "taut-lang/taut",
-    "amd64_archive": "taut-v0.9.0-next.4-x86_64-unknown-linux-gnu.tar.gz",
-    "amd64_sha256": "eac96d3b85ebfce94c8f7013e0e25b85c26d5fdd94fd8f6650a0aafef8506dab",
-    "arm64_archive": "taut-v0.9.0-next.4-aarch64-unknown-linux-gnu.tar.gz",
-    "arm64_sha256": "816f772076465517e86cf37f3f79b977c7838b10d003a1a779e24a8b91998b77",
-    "macos_arm64_archive": "taut-v0.9.0-next.4-aarch64-apple-darwin.tar.gz",
-    "macos_arm64_sha256": "2e4161d44dff03bb475fad61f9225f63c800ba4701dd2a7d919d023ec8544ec0",
-    "windows_x64_archive": "taut-v0.9.0-next.4-x86_64-pc-windows-msvc.zip",
-    "windows_x64_sha256": "7ac1be959385bf264ace70e7cda1f55f556626acce60a7472bfa4de9cc35b43b",
-    "windows_arm64_archive": "taut-v0.9.0-next.4-aarch64-pc-windows-msvc.zip",
-    "windows_arm64_sha256": "81c5bf2cd7648ea3e2f6a617263b9b0492bef68abd127f85b6d8968c0bd34f14"
+    "amd64_archive": "taut-v0.9.0-next.5-x86_64-unknown-linux-gnu.tar.gz",
+    "amd64_sha256": "50e16f9c0681f6616a38e2a97d9172f14e1f74d06ac4d4444130530355e629f8",
+    "arm64_archive": "taut-v0.9.0-next.5-aarch64-unknown-linux-gnu.tar.gz",
+    "arm64_sha256": "1558b5ad8834b6cbf8ce2cedf59289298df0a7781d8d340314002dc740547dc9",
+    "macos_arm64_archive": "taut-v0.9.0-next.5-aarch64-apple-darwin.tar.gz",
+    "macos_arm64_sha256": "3a9c337fbc472fdf664cb677e63f875a5aea415915d0dd35a7547b6e62e1d88c",
+    "windows_x64_archive": "taut-v0.9.0-next.5-x86_64-pc-windows-msvc.zip",
+    "windows_x64_sha256": "77fa31edc4b37c23d0ab22f651e9698c0ad9f5c2749fc01cc9fe6c2edae50c96",
+    "windows_arm64_archive": "taut-v0.9.0-next.5-aarch64-pc-windows-msvc.zip",
+    "windows_arm64_sha256": "3cb2703346e1b54c937f387d59d4b2e55116065d6127b783c35c934cad5d2a34"
   },
   "kova": {
     "version": "v1.6.0",
@@ -57,8 +57,8 @@
     "windows_arm64_sha256": "1247efe202c630ca7661dd8772d28f4af1cf4c230c74a074c6566019fdff4289"
   },
   "taut_kit": {
-    "version": "0.9.0-next.4",
-    "commit_sha": "3c1a12164f5a4308bd733f11e0390fa60d17b0ae",
+    "version": "0.9.0-next.5",
+    "commit_sha": "ac36c89df6a83568fe7f41fca94794c72a155169",
     "repo": "taut-lang/taut-kit",
     "tool": "lint_style"
   },

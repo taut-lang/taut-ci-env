@@ -44,9 +44,9 @@ jobs:
 
       - name: Setup Taut & Kova Toolchain (taut-kit)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@3c1a12164f5a4308bd733f11e0390fa60d17b0ae
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@ac36c89df6a83568fe7f41fca94794c72a155169
         with:
-          taut-release-tag: 'v0.9.0-next.4'
+          taut-release-tag: 'v0.9.0-next.5'
           require-libkova: 'true'
 
       - name: Zero-Python Policy Check (0 *.py files)
@@ -72,7 +72,7 @@ jobs:
       - name: Idiomatic Style Lint Gate (`lint_style` --strict --deny-warnings)
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="3c1a12164f5a4308bd733f11e0390fa60d17b0ae"
+          TAUT_KIT_SHA="ac36c89df6a83568fe7f41fca94794c72a155169"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
