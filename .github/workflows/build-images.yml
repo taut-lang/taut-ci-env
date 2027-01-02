@@ -44,8 +44,9 @@ jobs:
 
       - name: Setup Taut & Kova Toolchain (taut-kit)
         id: toolchain
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@dc8625c4ee480b72248f823da0a07254e0cea048
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@ac36c89df6a83568fe7f41fca94794c72a155169
         with:
+          taut-release-tag: 'v0.9.0-next.5'
           require-libkova: 'true'
 
       - name: Zero-Python Policy Check (0 *.py files)
@@ -63,7 +64,7 @@ jobs:
           set -euo pipefail
           taut fmt --check tools
           taut check tools/ci_env/main.taut
-          taut test --backend kova tools/ci_env/ci_env_test.taut
+          taut test --backend kova tools/ci_env
           mkdir -p build
           taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
           ./build/ci_env_check --root .
@@ -71,7 +72,7 @@ jobs:
       - name: Idiomatic Style Lint Gate (`lint_style` --strict --deny-warnings)
         run: |
           set -euo pipefail
-          TAUT_KIT_SHA="dc8625c4ee480b72248f823da0a07254e0cea048"
+          TAUT_KIT_SHA="ac36c89df6a83568fe7f41fca94794c72a155169"
           KIT_DIR="${RUNNER_TEMP}/taut-kit-${TAUT_KIT_SHA}"
           LINT_BIN="${RUNNER_TEMP}/lint_style"
           if [ ! -x "$LINT_BIN" ]; then
@@ -165,6 +166,7 @@ jobs:
           docker run --rm "taut-ci-env:smoke-${{ matrix.arch_slug }}" bash -euo pipefail -c '
             echo "=== Arch: $(uname -m) ==="
             taut --version
+            if [ -x /opt/taut-ci-env/bin/tautc ]; then tautc --help >/dev/null; fi
             kova --version
             (taut-lean --version 2>/dev/null || taut-lean --help | head -n 2)
             lint_style --version
@@ -176,6 +178,9 @@ jobs:
             test -f /opt/taut-ci-env/lib/libkova.so
             test -d /opt/taut-ci-env/share/taut/std
             test -d /opt/taut-ci-env/share/taut/std_meta
+            if taut --help 2>&1 | grep -Fq "precompile-std"; then
+              test -f /opt/taut-ci-env/share/taut/tautpkg/std_index.tpkgidx
+            fi
             echo "taut_cache_key=$(cat /opt/taut-ci-env/share/taut/taut_cache_key)"
           '
 

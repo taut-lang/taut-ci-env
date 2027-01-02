@@ -1,7 +1,7 @@
-name: Build & Publish Desktop Prebuilt CI Bundles (macOS ARM64 & Windows x86_64)
+name: Build & Publish Desktop Prebuilt CI Bundles (macOS ARM64 & Windows x64/ARM64)
 
 # ZERO PR WASTE POLICY:
-# This workflow runs macos-latest and windows-2025 runners ONLY on version tags (`v*`),
+# This workflow runs macos-latest, windows-2025, and windows-11-arm runners ONLY on version tags (`v*`),
 # weekly scheduled refreshes, or explicit manual `workflow_dispatch`.
 # NEVER add `pull_request` or routine `push: branches` triggers here (enforced fail-closed
 # by `tools/ci_env/main.taut`).
@@ -52,11 +52,15 @@ jobs:
       taut_macos_sha256: ${{ steps.plan.outputs.taut_macos_sha256 }}
       taut_win_archive: ${{ steps.plan.outputs.taut_win_archive }}
       taut_win_sha256: ${{ steps.plan.outputs.taut_win_sha256 }}
+      taut_win_arm64_archive: ${{ steps.plan.outputs.taut_win_arm64_archive }}
+      taut_win_arm64_sha256: ${{ steps.plan.outputs.taut_win_arm64_sha256 }}
       kova_version: ${{ steps.plan.outputs.kova_version }}
       kova_macos_archive: ${{ steps.plan.outputs.kova_macos_archive }}
       kova_macos_sha256: ${{ steps.plan.outputs.kova_macos_sha256 }}
       kova_win_archive: ${{ steps.plan.outputs.kova_win_archive }}
       kova_win_sha256: ${{ steps.plan.outputs.kova_win_sha256 }}
+      kova_win_arm64_archive: ${{ steps.plan.outputs.kova_win_arm64_archive }}
+      kova_win_arm64_sha256: ${{ steps.plan.outputs.kova_win_arm64_sha256 }}
       taut_lean_tag: ${{ steps.plan.outputs.taut_lean_tag }}
       taut_lean_sha: ${{ steps.plan.outputs.taut_lean_sha }}
       taut_lean_macos_archive: ${{ steps.plan.outputs.taut_lean_macos_archive }}
@@ -67,14 +71,17 @@ jobs:
       z3_macos_sha256: ${{ steps.plan.outputs.z3_macos_sha256 }}
       z3_win_archive: ${{ steps.plan.outputs.z3_win_archive }}
       z3_win_sha256: ${{ steps.plan.outputs.z3_win_sha256 }}
+      z3_win_arm64_archive: ${{ steps.plan.outputs.z3_win_arm64_archive }}
+      z3_win_arm64_sha256: ${{ steps.plan.outputs.z3_win_arm64_sha256 }}
       taut_kit_sha: ${{ steps.plan.outputs.taut_kit_sha }}
       taut_kit_version: ${{ steps.plan.outputs.taut_kit_version }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Taut & Kova Toolchain (taut-kit)
-        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@dc8625c4ee480b72248f823da0a07254e0cea048
+        uses: taut-lang/taut-kit/.github/actions/setup-taut-kova@ac36c89df6a83568fe7f41fca94794c72a155169
         with:
+          taut-release-tag: 'v0.9.0-next.5'
           require-libkova: 'true'
 
       - name: Zero-Python & Pure-Taut Validator Gate
@@ -88,7 +95,7 @@ jobs:
           fi
           taut fmt --check tools
           taut check tools/ci_env/main.taut
-          taut test --backend kova tools/ci_env/ci_env_test.taut
+          taut test --backend kova tools/ci_env
           mkdir -p build
           taut build --backend kova --opt O2 tools/ci_env/main.taut -o build/ci_env_check
           ./build/ci_env_check --root .
@@ -127,12 +134,16 @@ jobs:
           TAUT_MAC_SHA="$(jq -r '.taut.macos_arm64_sha256' versions.json)"
           TAUT_WIN_ARC="$(jq -r '.taut.windows_x64_archive' versions.json)"
           TAUT_WIN_SHA="$(jq -r '.taut.windows_x64_sha256' versions.json)"
+          TAUT_WIN_ARM64_ARC="$(jq -r '.taut.windows_arm64_archive' versions.json)"
+          TAUT_WIN_ARM64_SHA="$(jq -r '.taut.windows_arm64_sha256' versions.json)"
           if [ -n "$INPUT_TAUT_VERSION" ] && [ "$INPUT_TAUT_VERSION" != "$TAUT_VER" ]; then
             TAUT_VER="$INPUT_TAUT_VERSION"
             TAUT_MAC_ARC="taut-${TAUT_VER}-aarch64-apple-darwin.tar.gz"
             TAUT_MAC_SHA=""
             TAUT_WIN_ARC="taut-${TAUT_VER}-x86_64-pc-windows-msvc.zip"
             TAUT_WIN_SHA=""
+            TAUT_WIN_ARM64_ARC="taut-${TAUT_VER}-aarch64-pc-windows-msvc.zip"
+            TAUT_WIN_ARM64_SHA=""
           fi
 
           KOVA_VER="$(jq -r '.kova.version' versions.json)"
@@ -140,12 +151,16 @@ jobs:
           KOVA_MAC_SHA="$(jq -r '.kova.macos_arm64_sha256' versions.json)"
           KOVA_WIN_ARC="$(jq -r '.kova.windows_x64_archive' versions.json)"
           KOVA_WIN_SHA="$(jq -r '.kova.windows_x64_sha256' versions.json)"
+          KOVA_WIN_ARM64_ARC="$(jq -r '.kova.windows_arm64_archive' versions.json)"
+          KOVA_WIN_ARM64_SHA="$(jq -r '.kova.windows_arm64_sha256' versions.json)"
           if [ -n "$INPUT_KOVA_VERSION" ] && [ "$INPUT_KOVA_VERSION" != "$KOVA_VER" ]; then
             KOVA_VER="$INPUT_KOVA_VERSION"
             KOVA_MAC_ARC="kova-${KOVA_VER}-universal-apple-darwin.tar.gz"
             KOVA_MAC_SHA=""
             KOVA_WIN_ARC="kova-${KOVA_VER}-x86_64-pc-windows-msvc.zip"
             KOVA_WIN_SHA=""
+            KOVA_WIN_ARM64_ARC="kova-${KOVA_VER}-aarch64-pc-windows-msvc.zip"
+            KOVA_WIN_ARM64_SHA=""
           fi
 
           {
@@ -156,11 +171,15 @@ jobs:
             echo "taut_macos_sha256=${TAUT_MAC_SHA}"
             echo "taut_win_archive=${TAUT_WIN_ARC}"
             echo "taut_win_sha256=${TAUT_WIN_SHA}"
+            echo "taut_win_arm64_archive=${TAUT_WIN_ARM64_ARC}"
+            echo "taut_win_arm64_sha256=${TAUT_WIN_ARM64_SHA}"
             echo "kova_version=${KOVA_VER}"
             echo "kova_macos_archive=${KOVA_MAC_ARC}"
             echo "kova_macos_sha256=${KOVA_MAC_SHA}"
             echo "kova_win_archive=${KOVA_WIN_ARC}"
             echo "kova_win_sha256=${KOVA_WIN_SHA}"
+            echo "kova_win_arm64_archive=${KOVA_WIN_ARM64_ARC}"
+            echo "kova_win_arm64_sha256=${KOVA_WIN_ARM64_SHA}"
             echo "taut_lean_tag=$(jq -r '.taut_lean.release_tag' versions.json)"
             echo "taut_lean_sha=$(jq -r '.taut_lean.commit_sha' versions.json)"
             echo "taut_lean_macos_archive=$(jq -r '.taut_lean.macos_arm64_archive' versions.json)"
@@ -171,6 +190,8 @@ jobs:
             echo "z3_macos_sha256=$(jq -r '.z3.macos_arm64_sha256' versions.json)"
             echo "z3_win_archive=$(jq -r '.z3.windows_x64_archive' versions.json)"
             echo "z3_win_sha256=$(jq -r '.z3.windows_x64_sha256' versions.json)"
+            echo "z3_win_arm64_archive=$(jq -r '.z3.windows_arm64_archive' versions.json)"
+            echo "z3_win_arm64_sha256=$(jq -r '.z3.windows_arm64_sha256' versions.json)"
             echo "taut_kit_sha=$(jq -r '.taut_kit.commit_sha' versions.json)"
             echo "taut_kit_version=$(jq -r '.taut_kit.version' versions.json)"
           } >> "$GITHUB_OUTPUT"
@@ -236,28 +257,28 @@ jobs:
             echo "SHA-256 VERIFIED: ${archive} (${actual:0:16}...)"
           }
 
-          # 1. Install SHA-256-verified taut (+ tautc, tautc-stage0, std/, api/, targets/, skills/, packages/)
+          # 1. Install SHA-256-verified taut (+ tautc, optional tautc-stage0, std/, tautpkg/, api/, targets/, skills/, packages/)
           resolve_and_verify_sha "https://github.com/taut-lang/taut/releases/download/${TAUT_VERSION}" "${TAUT_ARC}" "${TAUT_SHA}" "${WORK}/taut.tar.gz"
           mkdir -p "${WORK}/taut"
           tar -xzf "${WORK}/taut.tar.gz" -C "${WORK}/taut"
-          TAUT_BIN="$(find "${WORK}/taut" -type f -path '*/bin/taut' | head -n 1)"
-          TAUTC_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc' | head -n 1 || true)"
-          TAUTC_STAGE0_BIN="$(find "${WORK}/taut" -type f -path '*/bin/tautc-stage0' | head -n 1 || true)"
-          STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1)"
+          TAUT_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/taut' | head -n 1 || true)"
+          TAUTC_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc' | head -n 1 || true)"
+          TAUTC_STAGE0_BIN="$(find "${WORK}/taut" \( -type f -o -type l \) -path '*/bin/tautc-stage0' | head -n 1 || true)"
+          STD_SRC="$(find "${WORK}/taut" -type d -path '*/share/taut/std' | head -n 1 || true)"
           test -n "${TAUT_BIN}" && test -n "${STD_SRC}"
-          cp "${TAUT_BIN}" "${STAGE}/bin/taut"
+          cp -L "${TAUT_BIN}" "${STAGE}/bin/taut"
           chmod 0755 "${STAGE}/bin/taut"
           if [ -n "${TAUTC_BIN}" ]; then
-            cp "${TAUTC_BIN}" "${STAGE}/bin/tautc"
+            cp -L "${TAUTC_BIN}" "${STAGE}/bin/tautc"
             chmod 0755 "${STAGE}/bin/tautc"
             ln -sf tautc "${STAGE}/bin/tautc-pure"
           fi
           if [ -n "${TAUTC_STAGE0_BIN}" ]; then
-            cp "${TAUTC_STAGE0_BIN}" "${STAGE}/bin/tautc-stage0"
+            cp -L "${TAUTC_STAGE0_BIN}" "${STAGE}/bin/tautc-stage0"
             chmod 0755 "${STAGE}/bin/tautc-stage0"
           fi
           cp -R "${STD_SRC}" "${STAGE}/share/taut/std"
-          for sub in std_meta api targets skills packages; do
+          for sub in std_meta tautpkg api targets skills packages; do
             FOUND_SUB="$(find "${WORK}/taut" -type d -path "*/share/taut/${sub}" | head -n 1 || true)"
             if [ -n "${FOUND_SUB}" ]; then
               cp -R "${FOUND_SUB}" "${STAGE}/share/taut/${sub}"
@@ -307,16 +328,24 @@ jobs:
           cp "${Z3_BIN_SRC}" "${STAGE}/bin/z3"
           chmod 0755 "${STAGE}/bin/z3"
 
-          # 5. Pre-warm std_meta cache using the bundled toolchain + Z3
+          # 5. Pre-warm std cache (Pure-Taut `.tautpkg` on v0.9.0-next.1+, legacy `std_meta` on v0.8.0)
           export PATH="${STAGE}/bin:${PATH}"
           export TAUT_STD_DIR="${STAGE}/share/taut/std"
           export TAUT_STD_META_DIR="${STAGE}/share/taut/std_meta"
           export KOVA_BIN="${STAGE}/bin/kova"
           export KOVA_LIBKOVA="${STAGE}/lib/libkova.dylib"
           export TAUT_LIBKOVA="${STAGE}/lib/libkova.dylib"
-          rm -rf "${TAUT_STD_META_DIR}"
-          mkdir -p "${TAUT_STD_META_DIR}"
-          "${STAGE}/bin/taut" check --prewarm-std-cache "${TAUT_STD_META_DIR}"
+          if "${STAGE}/bin/taut" --help 2>&1 | grep -Fq "precompile-std"; then
+            mkdir -p "${TAUT_STD_META_DIR}" "${STAGE}/share/taut/tautpkg"
+            if [ ! -f "${STAGE}/share/taut/tautpkg/std_index.tpkgidx" ]; then
+              "${STAGE}/bin/taut" pkg precompile-std --std "${TAUT_STD_DIR}" --out-dir "${STAGE}/share/taut/tautpkg" --opt O2
+            fi
+            test -f "${STAGE}/share/taut/tautpkg/std_index.tpkgidx"
+          else
+            rm -rf "${TAUT_STD_META_DIR}"
+            mkdir -p "${TAUT_STD_META_DIR}"
+            "${STAGE}/bin/taut" check --prewarm-std-cache "${TAUT_STD_META_DIR}"
+          fi
 
           # 6. Build pinned lint_style from taut-kit@TAUT_KIT_SHA
           KIT_SRC="${WORK}/taut-kit"
@@ -423,11 +452,14 @@ jobs:
             bash -euo pipefail -c '
               taut --version
               if [ -x "$(command -v tautc || true)" ]; then tautc --help >/dev/null; fi
+              if taut --help 2>&1 | grep -Fq "precompile-std"; then
+                test -f "'"${U}"'/share/taut/tautpkg/std_index.tpkgidx"
+              fi
               kova --version
               taut-lean --help >/dev/null
               lint_style --version
               z3 --version | grep -Fq "Z3 version '"${Z3_VERSION}"'"
-              printf "import std.os.io\npub fn main() Int {\n    io.println(\"macos-bundle-smoke-ok\")\n    0\n}\n" > "${HOME}/smoke.taut"
+              printf "import std.os.io\npub fn main() {\n    io.println(\"macos-bundle-smoke-ok\")\n}\n" > "${HOME}/smoke.taut"
               taut check "${HOME}/smoke.taut"
               taut build "${HOME}/smoke.taut" --backend kova --opt O2 -o "${HOME}/smoke_bin"
               "${HOME}/smoke_bin" | grep -Fq "macos-bundle-smoke-ok"
@@ -443,26 +475,52 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  build-windows-x86_64:
-    name: Build & Smoke Test Windows x86_64 Bundle (`x86_64-pc-windows-msvc`)
+  build-windows:
+    name: Build & Smoke Test Slim Windows Bundle (`${{ matrix.triple }}`)
     needs: validate-and-plan
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_slug: windows-x64
+            runner: windows-2025
+            triple: x86_64-pc-windows-msvc
+            pe_machine: "0x8664"
+          - arch_slug: windows-arm64
+            runner: windows-11-arm
+            triple: aarch64-pc-windows-msvc
+            pe_machine: "0xAA64"
     steps:
-      - name: Assemble, Pre-warm, Package & Smoke-Test `x86_64-pc-windows-msvc` Bundle
+      - uses: actions/checkout@v4
+
+      - name: Exclude CI Temp, Tool Cache & Workspace Paths from Windows Defender
+        uses: ./actions/windows-defender-exclude
+
+      - name: Assemble, Pre-warm, Slim-Audit, Package & Smoke-Test `${{ matrix.triple }}` Bundle
         env:
+          ARCH_SLUG: ${{ matrix.arch_slug }}
+          TRIPLE: ${{ matrix.triple }}
+          PE_MACHINE: ${{ matrix.pe_machine }}
           RELEASE_TAG: ${{ needs.validate-and-plan.outputs.release_tag }}
           TAUT_VERSION: ${{ needs.validate-and-plan.outputs.taut_version }}
-          TAUT_ARC: ${{ needs.validate-and-plan.outputs.taut_win_archive }}
-          TAUT_SHA: ${{ needs.validate-and-plan.outputs.taut_win_sha256 }}
+          TAUT_WIN_X64_ARC: ${{ needs.validate-and-plan.outputs.taut_win_archive }}
+          TAUT_WIN_X64_SHA: ${{ needs.validate-and-plan.outputs.taut_win_sha256 }}
+          TAUT_WIN_ARM64_ARC: ${{ needs.validate-and-plan.outputs.taut_win_arm64_archive }}
+          TAUT_WIN_ARM64_SHA: ${{ needs.validate-and-plan.outputs.taut_win_arm64_sha256 }}
           KOVA_VERSION: ${{ needs.validate-and-plan.outputs.kova_version }}
-          KOVA_ARC: ${{ needs.validate-and-plan.outputs.kova_win_archive }}
-          KOVA_SHA: ${{ needs.validate-and-plan.outputs.kova_win_sha256 }}
+          KOVA_WIN_X64_ARC: ${{ needs.validate-and-plan.outputs.kova_win_archive }}
+          KOVA_WIN_X64_SHA: ${{ needs.validate-and-plan.outputs.kova_win_sha256 }}
+          KOVA_WIN_ARM64_ARC: ${{ needs.validate-and-plan.outputs.kova_win_arm64_archive }}
+          KOVA_WIN_ARM64_SHA: ${{ needs.validate-and-plan.outputs.kova_win_arm64_sha256 }}
           TAUT_LEAN_SHA: ${{ needs.validate-and-plan.outputs.taut_lean_sha }}
           Z3_VERSION: ${{ needs.validate-and-plan.outputs.z3_version }}
           Z3_RELEASE_TAG: ${{ needs.validate-and-plan.outputs.z3_release_tag }}
-          Z3_ARC: ${{ needs.validate-and-plan.outputs.z3_win_archive }}
-          Z3_SHA: ${{ needs.validate-and-plan.outputs.z3_win_sha256 }}
+          Z3_WIN_X64_ARC: ${{ needs.validate-and-plan.outputs.z3_win_archive }}
+          Z3_WIN_X64_SHA: ${{ needs.validate-and-plan.outputs.z3_win_sha256 }}
+          Z3_WIN_ARM64_ARC: ${{ needs.validate-and-plan.outputs.z3_win_arm64_archive }}
+          Z3_WIN_ARM64_SHA: ${{ needs.validate-and-plan.outputs.z3_win_arm64_sha256 }}
           TAUT_KIT_SHA: ${{ needs.validate-and-plan.outputs.taut_kit_sha }}
           TAUT_KIT_VERSION: ${{ needs.validate-and-plan.outputs.taut_kit_version }}
         shell: pwsh
@@ -470,12 +528,24 @@ jobs:
           $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-          $Triple = "x86_64-pc-windows-msvc"
+          $ArchSlug = $env:ARCH_SLUG
+          $Triple = $env:TRIPLE
+          $ExpectedPeMachine = [Convert]::ToUInt16($env:PE_MACHINE, 16)
+          if ($ArchSlug -eq "windows-arm64") {
+            $TautArc = $env:TAUT_WIN_ARM64_ARC; $TautSha = $env:TAUT_WIN_ARM64_SHA
+            $KovaArc = $env:KOVA_WIN_ARM64_ARC; $KovaSha = $env:KOVA_WIN_ARM64_SHA
+            $Z3Arc   = $env:Z3_WIN_ARM64_ARC;   $Z3Sha   = $env:Z3_WIN_ARM64_SHA
+          } else {
+            $TautArc = $env:TAUT_WIN_X64_ARC; $TautSha = $env:TAUT_WIN_X64_SHA
+            $KovaArc = $env:KOVA_WIN_X64_ARC; $KovaSha = $env:KOVA_WIN_X64_SHA
+            $Z3Arc   = $env:Z3_WIN_X64_ARC;   $Z3Sha   = $env:Z3_WIN_X64_SHA
+          }
+
           $BundleName = "taut-ci-env-$env:RELEASE_TAG-$Triple"
-          $Work = Join-Path $env:RUNNER_TEMP "win-bundle-work"
+          $Work = Join-Path $env:RUNNER_TEMP "win-bundle-work-$ArchSlug"
           $StageRoot = Join-Path $Work "stage"
           $Stage = Join-Path $StageRoot $BundleName
-          $Dist = Join-Path $env:RUNNER_TEMP "dist-win"
+          $Dist = Join-Path $env:RUNNER_TEMP "dist-$ArchSlug"
           if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }
           if (Test-Path $Dist) { Remove-Item -Recurse -Force $Dist }
           New-Item -ItemType Directory -Force -Path $Work, "$Stage\bin", "$Stage\lib", "$Stage\share\taut", $Dist | Out-Null
@@ -512,64 +582,141 @@ jobs:
             Write-Host "SHA-256 VERIFIED: $Archive ($($actual.Substring(0,16))...)"
           }
 
-          # Ensure LLVM clang.exe is available on PATH if present on runner
-          foreach ($dir in @(
+          function Assert-PeMachine([string]$ExePath, [uint16]$WantMachine) {
+            $bytes = [System.IO.File]::ReadAllBytes($ExePath)
+            if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+              throw "FAIL-CLOSED: $ExePath is not a valid PE executable"
+            }
+            $peOff = [System.BitConverter]::ToInt32($bytes, 0x3C)
+            $mach = [System.BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($mach -ne $WantMachine) {
+              throw ("FAIL-CLOSED: {0} PE machine 0x{1:X4} != expected 0x{2:X4}" -f $ExePath, $mach, $WantMachine)
+            }
+          }
+
+          function Remove-LinkerSidecars([string]$DirPath) {
+            foreach ($pat in @("*.pdb", "*.ilk", "*.exp", "*.lib", "*.a")) {
+              Get-ChildItem -LiteralPath $DirPath -Filter $pat -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          function Assert-SlimWindowsBundle([string]$BundleDir) {
+            $forbiddenExts = @(".pdb", ".lib", ".a", ".exp", ".ilk", ".h", ".hpp", ".md", ".html", ".pdf", ".py", ".pc")
+            $forbiddenDirs = @("include", "docs", "doc", "packages", "skills", "api")
+            $forbiddenBins = @("tautc-pure.exe", "tautc-stage0.exe")
+
+            foreach ($d in (Get-ChildItem -LiteralPath $BundleDir -Directory -Recurse)) {
+              if ($forbiddenDirs -contains $d.Name.ToLowerInvariant()) {
+                throw "FAIL-CLOSED slim-bundle audit: forbidden bloat directory '$($d.FullName)'"
+              }
+            }
+            foreach ($f in (Get-ChildItem -LiteralPath $BundleDir -File -Recurse)) {
+              $ext = $f.Extension.ToLowerInvariant()
+              $lname = $f.Name.ToLowerInvariant()
+              if ($forbiddenExts -contains $ext) {
+                throw "FAIL-CLOSED slim-bundle audit: forbidden bloat file '$($f.FullName)'"
+              }
+              if ($lname.EndsWith("_test.taut")) {
+                throw "FAIL-CLOSED slim-bundle audit: forbidden test source '$($f.FullName)'"
+              }
+              if ($f.Directory.Name -eq "bin" -and ($forbiddenBins -contains $lname)) {
+                throw "FAIL-CLOSED slim-bundle audit: forbidden duplicate binary '$($f.FullName)'"
+              }
+            }
+          }
+
+          # Ensure native LLVM clang.exe is available on PATH (prefer ARM64 LLVM on windows-arm64)
+          $llvmDirs = @()
+          if ($ArchSlug -eq "windows-arm64") {
+            $llvmDirs += @(
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\ARM64\bin"
+            )
+          }
+          $llvmDirs += @(
             "C:\Program Files\LLVM\bin",
             "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
             "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
             "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
-          )) {
+          )
+          foreach ($dir in $llvmDirs) {
             if (Test-Path (Join-Path $dir "clang.exe")) {
               $env:PATH = "$dir;$env:PATH"
+              Write-Host "Using clang.exe from $dir"
               break
             }
           }
 
-          # 1. Install SHA-256-verified taut.exe (+ tautc.exe, tautc-stage0.exe, std/, api/, targets/, skills/, packages/)
-          Get-VerifiedArchive "https://github.com/taut-lang/taut/releases/download/$env:TAUT_VERSION" $env:TAUT_ARC $env:TAUT_SHA (Join-Path $Work "taut.zip")
+          # 1. Install SHA-256-verified slim taut toolset (`bin/taut.exe`, `bin/tautc.exe`, production `share/taut/std`,
+          #    optional `std_meta`/`tautpkg`/`targets` ONLY — zero `packages/`, `skills/`, `api/`, `*_test.taut`, docs, or duplicate bins)
+          Get-VerifiedArchive "https://github.com/taut-lang/taut/releases/download/$env:TAUT_VERSION" $TautArc $TautSha (Join-Path $Work "taut.zip")
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "taut.zip"), (Join-Path $Work "taut"))
           $tautBin = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "taut.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
           $tautcBin = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "tautc.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
-          $tautcStage0 = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "tautc-stage0.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
           $stdDir = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]std$" } | Select-Object -First 1
-          if (-not $tautBin -or -not $stdDir) { throw "Unexpected taut Windows archive layout" }
-          Copy-Item $tautBin.FullName "$Stage\bin\taut.exe"
+          if ((-not $tautBin -and -not $tautcBin) -or -not $stdDir) { throw "Unexpected taut Windows archive layout ($TautArc)" }
+          if ($tautBin) {
+            Copy-Item $tautBin.FullName "$Stage\bin\taut.exe"
+          } else {
+            Copy-Item $tautcBin.FullName "$Stage\bin\taut.exe"
+          }
           if ($tautcBin) {
             Copy-Item $tautcBin.FullName "$Stage\bin\tautc.exe"
-            Copy-Item $tautcBin.FullName "$Stage\bin\tautc-pure.exe"
+          } else {
+            Copy-Item $tautBin.FullName "$Stage\bin\tautc.exe"
           }
-          if ($tautcStage0) {
-            Copy-Item $tautcStage0.FullName "$Stage\bin\tautc-stage0.exe"
+          # Copy ONLY production `.taut` modules into `share\taut\std` (strip `*_test.taut` and docs/README.md)
+          $stdSrcRoot = [System.IO.Path]::GetFullPath($stdDir.FullName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+          New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std" | Out-Null
+          foreach ($f in (Get-ChildItem -LiteralPath $stdDir.FullName -Filter "*.taut" -File -Recurse)) {
+            if ($f.Name.ToLowerInvariant().EndsWith("_test.taut")) { continue }
+            $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($stdSrcRoot.Length)
+            $dst = Join-Path "$Stage\share\taut\std" $rel
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+            Copy-Item $f.FullName $dst
           }
-          Copy-Item -Recurse $stdDir.FullName "$Stage\share\taut\std"
-          foreach ($sub in @("std_meta", "api", "targets", "skills", "packages")) {
+          foreach ($sub in @("std_meta", "tautpkg", "targets")) {
             $foundSub = Get-ChildItem -Path (Join-Path $Work "taut") -Directory -Recurse | Where-Object { $_.FullName -match "share[\\/]taut[\\/]$sub$" } | Select-Object -First 1
             if ($foundSub) {
               Copy-Item -Recurse $foundSub.FullName "$Stage\share\taut\$sub"
             }
           }
+          $winShimFile = Get-ChildItem -Path (Join-Path $Work "taut") -Filter "win_spawn_shim.c" -File -Recurse | Select-Object -First 1
+          if ($winShimFile) {
+            Copy-Item $winShimFile.FullName "$Stage\share\taut\win_spawn_shim.c"
+            $shimDst = "$Stage\share\taut\win_spawn_shim.c"
+            $shimText = Get-Content -Raw -LiteralPath $shimDst
+            if ($shimText -notmatch '__mir_ptr_read8') {
+              $extraStubs = @(
+                'uint8_t __mir_ptr_read8(const void *p, int64_t off) { return ((const uint8_t *)p)[off]; }'
+                'uint16_t __mir_ptr_read16(const void *p, int64_t off) { return *(const uint16_t *)((const uint8_t *)p + off); }'
+                'uint64_t __mir_ptr_read64(const void *p, int64_t off) { return *(const uint64_t *)((const uint8_t *)p + off); }'
+                'void __mir_ptr_write8(void *p, int64_t off, uint8_t v) { ((uint8_t *)p)[off] = v; }'
+                'void __mir_ptr_write16(void *p, int64_t off, uint16_t v) { *(uint16_t *)((uint8_t *)p + off) = v; }'
+                'void __mir_ptr_write32(void *p, int64_t off, uint32_t v) { *(uint32_t *)((uint8_t *)p + off) = v; }'
+                'void __mir_ptr_write64(void *p, int64_t off, uint64_t v) { *(uint64_t *)((uint8_t *)p + off) = v; }'
+                '#endif /* _WIN32 */'
+              ) -join "`n"
+              $shimText = $shimText -replace '#endif /\* _WIN32 \*/\s*$', $extraStubs
+              Set-Content -LiteralPath $shimDst -Value $shimText -NoNewline -Encoding utf8
+            }
+          }
 
-          # 2. Install SHA-256-verified kova.exe (+ kova.dll)
-          Get-VerifiedArchive "https://github.com/taut-lang/kova/releases/download/$env:KOVA_VERSION" $env:KOVA_ARC $env:KOVA_SHA (Join-Path $Work "kova.zip")
+          # 2. Install SHA-256-verified slim kova (`bin/kova.exe` + runtime `lib/kova.dll` ONLY — zero static `.lib` or `include/`)
+          Get-VerifiedArchive "https://github.com/taut-lang/kova/releases/download/$env:KOVA_VERSION" $KovaArc $KovaSha (Join-Path $Work "kova.zip")
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "kova.zip"), (Join-Path $Work "kova"))
           $kovaBin = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.exe" -Recurse | Where-Object { $_.Directory.Name -eq "bin" } | Select-Object -First 1
           $kovaDll = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.dll" -Recurse | Select-Object -First 1
-          if (-not $kovaBin -or -not $kovaDll) { throw "Unexpected kova Windows archive layout (missing kova.exe or kova.dll)" }
+          if (-not $kovaBin -or -not $kovaDll) { throw "Unexpected kova Windows archive layout (missing kova.exe or kova.dll in $KovaArc)" }
           Copy-Item $kovaBin.FullName "$Stage\bin\kova.exe"
           Copy-Item $kovaDll.FullName "$Stage\lib\kova.dll"
-          $kovaLib = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.lib" -Recurse | Select-Object -First 1
-          if ($kovaLib) { Copy-Item $kovaLib.FullName "$Stage\lib\kova.lib" }
-          $kovaHdr = Get-ChildItem -Path (Join-Path $Work "kova") -Filter "kova.h" -Recurse | Select-Object -First 1
-          if ($kovaHdr) {
-            New-Item -ItemType Directory -Force -Path "$Stage\include" | Out-Null
-            Copy-Item $kovaHdr.FullName "$Stage\include\kova.h"
-          }
 
-          # 3. Install SHA-256-verified official Z3 Windows binary (z3.exe + runtime DLLs, excluding huge .pdb files)
-          Get-VerifiedArchive "https://github.com/Z3Prover/z3/releases/download/$env:Z3_RELEASE_TAG" $env:Z3_ARC $env:Z3_SHA (Join-Path $Work "z3.zip")
+          # 3. Install SHA-256-verified slim Z3 Windows binary (`bin/z3.exe` + runtime DLLs ONLY — zero `.pdb`, `.lib`, `include/`, `python/`)
+          Get-VerifiedArchive "https://github.com/Z3Prover/z3/releases/download/$env:Z3_RELEASE_TAG" $Z3Arc $Z3Sha (Join-Path $Work "z3.zip")
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $Work "z3.zip"), (Join-Path $Work "z3"))
           $z3Exe = Get-ChildItem -Path (Join-Path $Work "z3") -Filter "z3.exe" -Recurse | Select-Object -First 1
-          if (-not $z3Exe) { throw "Unexpected Z3 Windows archive layout (missing z3.exe)" }
+          if (-not $z3Exe) { throw "Unexpected Z3 Windows archive layout (missing z3.exe in $Z3Arc)" }
           Copy-Item $z3Exe.FullName "$Stage\bin\z3.exe"
           foreach ($pat in @("libz3.dll", "vcruntime140*.dll", "msvcp140*.dll", "vcomp140.dll")) {
             Get-ChildItem -Path $z3Exe.DirectoryName -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
@@ -577,19 +724,31 @@ jobs:
             }
           }
 
-          # 4. Pre-warm std_meta cache using the bundled toolchain + Z3
+          # 4. Pre-warm std cache (Pure-Taut `.tautpkg` on v0.9.0-next.1+, legacy `std_meta` on v0.8.0)
           $env:PATH = "$Stage\bin;$env:PATH"
           $env:TAUT_STD_DIR = "$Stage\share\taut\std"
           $env:TAUT_STD_META_DIR = "$Stage\share\taut\std_meta"
           $env:KOVA_BIN = "$Stage\bin\kova.exe"
           $env:KOVA_LIBKOVA = "$Stage\lib\kova.dll"
           $env:TAUT_LIBKOVA = "$Stage\lib\kova.dll"
-          if (Test-Path "$Stage\share\taut\std_meta") { Remove-Item -Recurse -Force "$Stage\share\taut\std_meta" }
-          New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta" | Out-Null
-          & "$Stage\bin\taut.exe" check --prewarm-std-cache "$Stage\share\taut\std_meta"
-          if ($LASTEXITCODE -ne 0) { throw "taut check --prewarm-std-cache failed (exit $LASTEXITCODE)" }
+          $tautHelp = (& "$Stage\bin\taut.exe" --help 2>&1 | Out-String)
+          if ($tautHelp -match "precompile-std") {
+            New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta", "$Stage\share\taut\tautpkg" | Out-Null
+            if (-not (Test-Path "$Stage\share\taut\tautpkg\std_index.tpkgidx")) {
+              & "$Stage\bin\taut.exe" pkg precompile-std --std "$Stage\share\taut\std" --out-dir "$Stage\share\taut\tautpkg" --opt O2 --jobs 1
+              if ($LASTEXITCODE -ne 0) { throw "taut pkg precompile-std failed (exit $LASTEXITCODE)" }
+            }
+            if (-not (Test-Path "$Stage\share\taut\tautpkg\std_index.tpkgidx")) {
+              throw "missing precompiled share\taut\tautpkg\std_index.tpkgidx"
+            }
+          } else {
+            if (Test-Path "$Stage\share\taut\std_meta") { Remove-Item -Recurse -Force "$Stage\share\taut\std_meta" }
+            New-Item -ItemType Directory -Force -Path "$Stage\share\taut\std_meta" | Out-Null
+            & "$Stage\bin\taut.exe" check --prewarm-std-cache "$Stage\share\taut\std_meta"
+            if ($LASTEXITCODE -ne 0) { throw "taut check --prewarm-std-cache failed (exit $LASTEXITCODE)" }
+          }
 
-          # 5. Build pinned lint_style.exe from taut-kit@TAUT_KIT_SHA
+          # 5. Build pinned `bin\lint_style.exe` from taut-kit@TAUT_KIT_SHA
           $KitSrc = Join-Path $Work "taut-kit"
           New-Item -ItemType Directory -Force -Path $KitSrc | Out-Null
           git -C $KitSrc init -q
@@ -601,8 +760,9 @@ jobs:
           & "$Stage\bin\taut.exe" build tools/lint_style/main.taut --backend kova --opt O2 -o "$Stage\bin\lint_style.exe"
           if ($LASTEXITCODE -ne 0) { throw "lint_style.exe build failed (exit $LASTEXITCODE)" }
           Pop-Location
+          Remove-LinkerSidecars "$Stage\bin"
 
-          # 6. Build pinned taut-lean.exe from taut-lean@TAUT_LEAN_SHA with embedded .tolean prelude cache
+          # 6. Build pinned `bin\taut-lean.exe` from taut-lean@TAUT_LEAN_SHA with embedded .tolean prelude cache
           $TlSrc = Join-Path $Work "taut-lean"
           New-Item -ItemType Directory -Force -Path $TlSrc | Out-Null
           git -C $TlSrc init -q
@@ -621,6 +781,7 @@ jobs:
           & "$Stage\bin\taut-lean.exe" emit-prelude-cache --check
           if ($LASTEXITCODE -ne 0) { throw "taut-lean emit-prelude-cache --check failed (exit $LASTEXITCODE)" }
           Pop-Location
+          Remove-LinkerSidecars "$Stage\bin"
 
           # 7. Compute deterministic relocatable taut_cache_key (bit-exact with setup-taut-kova)
           function Get-TautCacheKey([string]$PrefixDir) {
@@ -647,9 +808,6 @@ jobs:
               & $feedFile "bin/taut.exe" $binPath
 
               $tautcPath = Join-Path $PrefixDir "bin\tautc.exe"
-              if (-not (Test-Path -LiteralPath $tautcPath -PathType Leaf)) {
-                $tautcPath = Join-Path $PrefixDir "bin\tautc-pure.exe"
-              }
               if (Test-Path -LiteralPath $tautcPath -PathType Leaf) {
                 & $feedFile "bin/tautc.exe" $tautcPath
               }
@@ -689,11 +847,16 @@ jobs:
             }
           }
 
+          Assert-SlimWindowsBundle $Stage
           $TautCacheKey = Get-TautCacheKey $Stage
           if ($TautCacheKey -notmatch '^[0-9a-f]{16}$') { throw "computed invalid taut_cache_key='$TautCacheKey'" }
           Write-Utf8NoBom "$Stage\share\taut\taut_cache_key" "$TautCacheKey`n"
+          $stageFiles = @(Get-ChildItem -LiteralPath $Stage -File -Recurse)
+          $fileCount = $stageFiles.Count + 1
+          $unpackedBytes = (($stageFiles | Measure-Object -Property Length -Sum).Sum)
           $bundleInfo = @{
             format = "taut-ci-env-bundle-v1"
+            profile = "slim-flat-v1"
             release_tag = $env:RELEASE_TAG
             triple = $Triple
             taut_version = $env:TAUT_VERSION
@@ -703,39 +866,43 @@ jobs:
             taut_kit_sha = $env:TAUT_KIT_SHA
             z3_version = $env:Z3_VERSION
             taut_cache_key = $TautCacheKey
+            file_count = $fileCount
+            unpacked_bytes = [int64]$unpackedBytes
+            flat_tools = @("taut.exe", "tautc.exe", "kova.exe", "z3.exe", "taut-lean.exe", "lint_style.exe")
           } | ConvertTo-Json -Depth 4
           Write-Utf8NoBom "$Stage\share\taut\bundle_info.json" "$bundleInfo`n"
 
-          # 8. Package portable `.zip` archive + SHA256SUMS snippet
+          # 8. Package portable slim `.zip` archive + SHA256SUMS snippet
           $OutArc = "$BundleName.zip"
           $OutZipPath = Join-Path $Dist $OutArc
           [System.IO.Compression.ZipFile]::CreateFromDirectory($StageRoot, $OutZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
           $ArcSha = (Get-FileHash -Path $OutZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $ArcSize = (Get-Item $OutZipPath).Length
-          Write-Utf8NoBom (Join-Path $Dist "SHA256SUMS.windows-x64.txt") "$ArcSha  $OutArc`n"
-          $metaJson = @{
-            triple = $Triple
-            file = $OutArc
-            sha256 = $ArcSha
-            size = $ArcSize
-            taut_cache_key = $TautCacheKey
-          } | ConvertTo-Json -Depth 4
-          Write-Utf8NoBom (Join-Path $Dist "meta-windows-x64.json") "$metaJson`n"
+          Write-Utf8NoBom (Join-Path $Dist "SHA256SUMS.$ArchSlug.txt") "$ArcSha  $OutArc`n"
 
-          # 9. Fail-closed relocatability smoke test in a brand new isolated directory
-          $Smoke = Join-Path $env:RUNNER_TEMP "smoke-win-unpack"
+          # 9. Fail-closed relocatability, slim-hygiene & PE-architecture smoke test in a brand new isolated directory
+          $Smoke = Join-Path $env:RUNNER_TEMP "smoke-win-unpack-$ArchSlug"
           if (Test-Path $Smoke) { Remove-Item -Recurse -Force $Smoke }
           New-Item -ItemType Directory -Force -Path $Smoke | Out-Null
           $VerifySha = (Get-FileHash -Path $OutZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($VerifySha -ne $ArcSha) { throw "Archive self-verification SHA-256 mismatch" }
+          $unpackSw = [System.Diagnostics.Stopwatch]::StartNew()
           [System.IO.Compression.ZipFile]::ExtractToDirectory($OutZipPath, $Smoke)
+          $unpackSw.Stop()
+          $UnpackMs = $unpackSw.ElapsedMilliseconds
+
           $U = Join-Path $Smoke $BundleName
-          foreach ($req in @("bin\taut.exe", "bin\kova.exe", "lib\kova.dll", "bin\taut-lean.exe", "bin\lint_style.exe", "bin\z3.exe", "share\taut\taut_cache_key")) {
+          Assert-SlimWindowsBundle $U
+          foreach ($req in @("bin\taut.exe", "bin\tautc.exe", "bin\kova.exe", "lib\kova.dll", "bin\taut-lean.exe", "bin\lint_style.exe", "bin\z3.exe", "share\taut\taut_cache_key", "share\taut\bundle_info.json")) {
             if (-not (Test-Path (Join-Path $U $req))) { throw "Unpacked Windows bundle missing required file: $req" }
           }
           if (-not (Test-Path "$U\share\taut\std") -or -not (Test-Path "$U\share\taut\std_meta")) {
             throw "Unpacked Windows bundle missing share\taut\std or share\taut\std_meta"
           }
+          foreach ($nativeBin in @("bin\kova.exe", "bin\z3.exe", "bin\lint_style.exe", "bin\taut-lean.exe")) {
+            Assert-PeMachine (Join-Path $U $nativeBin) $ExpectedPeMachine
+          }
+
           $env:PATH = "$U\bin;$env:PATH"
           $env:TAUT_STD_DIR = "$U\share\taut\std"
           $env:TAUT_STD_META_DIR = "$U\share\taut\std_meta"
@@ -744,7 +911,11 @@ jobs:
           $env:TAUT_LIBKOVA = "$U\lib\kova.dll"
           $env:TAUT_LEAN_BIN = "$U\bin\taut-lean.exe"
           & "$U\bin\taut.exe" --version; if ($LASTEXITCODE -ne 0) { throw "taut.exe smoke failed" }
-          if (Test-Path "$U\bin\tautc.exe") { & "$U\bin\tautc.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "tautc.exe smoke failed" } }
+          & "$U\bin\tautc.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "tautc.exe smoke failed" }
+          $smokeHelp = (& "$U\bin\taut.exe" --help 2>&1 | Out-String)
+          if ($smokeHelp -match "precompile-std" -and -not (Test-Path "$U\share\taut\tautpkg\std_index.tpkgidx")) {
+            throw "Unpacked Windows bundle missing share\taut\tautpkg\std_index.tpkgidx"
+          }
           & "$U\bin\kova.exe" --version; if ($LASTEXITCODE -ne 0) { throw "kova.exe smoke failed" }
           & "$U\bin\taut-lean.exe" --help | Out-Null; if ($LASTEXITCODE -ne 0) { throw "taut-lean.exe smoke failed" }
           & "$U\bin\lint_style.exe" --version; if ($LASTEXITCODE -ne 0) { throw "lint_style.exe smoke failed" }
@@ -754,26 +925,39 @@ jobs:
           }
           $smokeSrc = Join-Path $Smoke "smoke.taut"
           $smokeBin = Join-Path $Smoke "smoke_bin.exe"
-          Write-Utf8NoBom $smokeSrc "import std.os.io`npub fn main() Int {`n    io.println(`"win-bundle-smoke-ok`")`n    0`n}`n"
+          Write-Utf8NoBom $smokeSrc "import std.os.io`npub fn main() {`n    io.println(`"win-bundle-smoke-ok`")`n}`n"
           & "$U\bin\taut.exe" check $smokeSrc; if ($LASTEXITCODE -ne 0) { throw "taut check smoke failed" }
           & "$U\bin\taut.exe" build $smokeSrc --backend kova --opt O2 -o $smokeBin; if ($LASTEXITCODE -ne 0) { throw "taut build smoke failed" }
           $runOut = (& $smokeBin | Out-String)
           if ($LASTEXITCODE -ne 0 -or $runOut -notmatch "win-bundle-smoke-ok") { throw "smoke_bin.exe run failed: $runOut" }
 
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Work, $Smoke
-          Write-Host "Windows x86_64 bundle ready: $OutArc ($ArcSize bytes, sha256=$($ArcSha.Substring(0,16))..., key=$TautCacheKey)"
+          $metaJson = @{
+            triple = $Triple
+            profile = "slim-flat-v1"
+            file = $OutArc
+            sha256 = $ArcSha
+            size = $ArcSize
+            file_count = $fileCount
+            unpacked_bytes = [int64]$unpackedBytes
+            unpack_ms = $UnpackMs
+            taut_cache_key = $TautCacheKey
+          } | ConvertTo-Json -Depth 4
+          Write-Utf8NoBom (Join-Path $Dist "meta-$ArchSlug.json") "$metaJson`n"
 
-      - name: Upload Windows x86_64 Bundle Artifact
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $Work, $Smoke
+          Write-Host "Slim Windows bundle ready ($Triple): $OutArc ($ArcSize bytes, $fileCount files, unpack=${UnpackMs}ms, sha256=$($ArcSha.Substring(0,16))..., key=$TautCacheKey)"
+
+      - name: Upload Slim Windows Bundle Artifact (${{ matrix.arch_slug }})
         uses: actions/upload-artifact@v4
         with:
-          name: bundle-windows-x64
-          path: ${{ runner.temp }}/dist-win/*
+          name: bundle-${{ matrix.arch_slug }}
+          path: ${{ runner.temp }}/dist-${{ matrix.arch_slug }}/*
           if-no-files-found: error
           retention-days: 1
 
   publish-release:
     name: Verify Digests & Publish Desktop Bundles to GitHub Releases
-    needs: [validate-and-plan, build-macos-arm64, build-windows-x86_64]
+    needs: [validate-and-plan, build-macos-arm64, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -801,18 +985,24 @@ jobs:
           cd /tmp/release-in
           sha256sum -c SHA256SUMS.macos-arm64.txt
           sha256sum -c SHA256SUMS.windows-x64.txt
+          sha256sum -c SHA256SUMS.windows-arm64.txt
 
           MAC_ARC="$(jq -r '.file' meta-macos-arm64.json)"
           MAC_SHA="$(jq -r '.sha256' meta-macos-arm64.json)"
           MAC_SIZE="$(jq -r '.size' meta-macos-arm64.json)"
           MAC_KEY="$(jq -r '.taut_cache_key' meta-macos-arm64.json)"
 
-          WIN_ARC="$(jq -r '.file' meta-windows-x64.json)"
-          WIN_SHA="$(jq -r '.sha256' meta-windows-x64.json)"
-          WIN_SIZE="$(jq -r '.size' meta-windows-x64.json)"
-          WIN_KEY="$(jq -r '.taut_cache_key' meta-windows-x64.json)"
+          WIN_X64_ARC="$(jq -r '.file' meta-windows-x64.json)"
+          WIN_X64_SHA="$(jq -r '.sha256' meta-windows-x64.json)"
+          WIN_X64_SIZE="$(jq -r '.size' meta-windows-x64.json)"
+          WIN_X64_KEY="$(jq -r '.taut_cache_key' meta-windows-x64.json)"
 
-          cat SHA256SUMS.macos-arm64.txt SHA256SUMS.windows-x64.txt | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
+          WIN_ARM64_ARC="$(jq -r '.file' meta-windows-arm64.json)"
+          WIN_ARM64_SHA="$(jq -r '.sha256' meta-windows-arm64.json)"
+          WIN_ARM64_SIZE="$(jq -r '.size' meta-windows-arm64.json)"
+          WIN_ARM64_KEY="$(jq -r '.taut_cache_key' meta-windows-arm64.json)"
+
+          cat SHA256SUMS.macos-arm64.txt SHA256SUMS.windows-x64.txt SHA256SUMS.windows-arm64.txt | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
           BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -835,35 +1025,45 @@ jobs:
                 "taut_cache_key": "${MAC_KEY}"
               },
               "x86_64-pc-windows-msvc": {
-                "file": "${WIN_ARC}",
-                "sha256": "${WIN_SHA}",
-                "size": ${WIN_SIZE},
-                "taut_cache_key": "${WIN_KEY}"
+                "file": "${WIN_X64_ARC}",
+                "sha256": "${WIN_X64_SHA}",
+                "size": ${WIN_X64_SIZE},
+                "profile": "slim-flat-v1",
+                "taut_cache_key": "${WIN_X64_KEY}"
+              },
+              "aarch64-pc-windows-msvc": {
+                "file": "${WIN_ARM64_ARC}",
+                "sha256": "${WIN_ARM64_SHA}",
+                "size": ${WIN_ARM64_SIZE},
+                "profile": "slim-flat-v1",
+                "taut_cache_key": "${WIN_ARM64_KEY}"
               }
             }
           }
           EOF
 
-          NOTES="Prebuilt desktop CI bundles for \`taut-lang/*\` (\`taut ${TAUT_VERSION}\`, \`kova ${KOVA_VERSION}\`, \`taut-lean ${TAUT_LEAN_SHA:0:12}\`, \`lint_style ${TAUT_KIT_VERSION}\` @ \`${TAUT_KIT_SHA:0:12}\`, \`z3 ${Z3_VERSION}\`, pre-warmed \`std_meta\`). All assets verified by \`SHA256SUMS.txt\`."
+          NOTES="Prebuilt desktop CI bundles for \`taut-lang/*\` (\`taut ${TAUT_VERSION}\`, \`kova ${KOVA_VERSION}\`, \`taut-lean ${TAUT_LEAN_SHA:0:12}\`, \`lint_style ${TAUT_KIT_VERSION}\` @ \`${TAUT_KIT_SHA:0:12}\`, \`z3 ${Z3_VERSION}\`, pre-warmed \`std_meta\`, slim zero-bloat Windows x64 & ARM64 toolsets). All assets verified by \`SHA256SUMS.txt\`."
           if gh release view "${RELEASE_TAG}" -R "${REPO}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" -R "${REPO}" --clobber \
-              "${MAC_ARC}" "${WIN_ARC}" SHA256SUMS.txt bundle-manifest.json
+              "${MAC_ARC}" "${WIN_X64_ARC}" "${WIN_ARM64_ARC}" SHA256SUMS.txt bundle-manifest.json
             gh release edit "${RELEASE_TAG}" -R "${REPO}" --notes "${NOTES}"
           else
             gh release create "${RELEASE_TAG}" -R "${REPO}" \
               --target "${GITHUB_SHA}" \
-              --title "taut-ci-env ${RELEASE_TAG} (macOS ARM64 & Windows x86_64)" \
+              --title "taut-ci-env ${RELEASE_TAG} (macOS ARM64 & Slim Windows x64/ARM64)" \
               --notes "${NOTES}" \
-              "${MAC_ARC}" "${WIN_ARC}" SHA256SUMS.txt bundle-manifest.json
+              "${MAC_ARC}" "${WIN_X64_ARC}" "${WIN_ARM64_ARC}" SHA256SUMS.txt bundle-manifest.json
           fi
 
           if [ "${PUBLISH_LATEST}" = "true" ]; then
             mkdir -p /tmp/release-latest
             LATEST_MAC="taut-ci-env-latest-aarch64-apple-darwin.tar.gz"
-            LATEST_WIN="taut-ci-env-latest-x86_64-pc-windows-msvc.zip"
+            LATEST_WIN_X64="taut-ci-env-latest-x86_64-pc-windows-msvc.zip"
+            LATEST_WIN_ARM64="taut-ci-env-latest-aarch64-pc-windows-msvc.zip"
             cp "${MAC_ARC}" "/tmp/release-latest/${LATEST_MAC}"
-            cp "${WIN_ARC}" "/tmp/release-latest/${LATEST_WIN}"
-            (cd /tmp/release-latest && sha256sum "${LATEST_MAC}" "${LATEST_WIN}" | LC_ALL=C sort -k2,2 > SHA256SUMS.txt)
+            cp "${WIN_X64_ARC}" "/tmp/release-latest/${LATEST_WIN_X64}"
+            cp "${WIN_ARM64_ARC}" "/tmp/release-latest/${LATEST_WIN_ARM64}"
+            (cd /tmp/release-latest && sha256sum "${LATEST_MAC}" "${LATEST_WIN_X64}" "${LATEST_WIN_ARM64}" | LC_ALL=C sort -k2,2 > SHA256SUMS.txt)
             (cd /tmp/release-latest && sha256sum -c SHA256SUMS.txt)
             cat > /tmp/release-latest/bundle-manifest.json <<EOF
           {
@@ -885,10 +1085,18 @@ jobs:
                 "taut_cache_key": "${MAC_KEY}"
               },
               "x86_64-pc-windows-msvc": {
-                "file": "${LATEST_WIN}",
-                "sha256": "${WIN_SHA}",
-                "size": ${WIN_SIZE},
-                "taut_cache_key": "${WIN_KEY}"
+                "file": "${LATEST_WIN_X64}",
+                "sha256": "${WIN_X64_SHA}",
+                "size": ${WIN_X64_SIZE},
+                "profile": "slim-flat-v1",
+                "taut_cache_key": "${WIN_X64_KEY}"
+              },
+              "aarch64-pc-windows-msvc": {
+                "file": "${LATEST_WIN_ARM64}",
+                "sha256": "${WIN_ARM64_SHA}",
+                "size": ${WIN_ARM64_SIZE},
+                "profile": "slim-flat-v1",
+                "taut_cache_key": "${WIN_ARM64_KEY}"
               }
             }
           }
@@ -896,7 +1104,7 @@ jobs:
             LATEST_NOTES="Rolling \`latest\` alias for \`${RELEASE_TAG}\`. ${NOTES}"
             if gh release view latest -R "${REPO}" >/dev/null 2>&1; then
               gh release upload latest -R "${REPO}" --clobber \
-                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN}" \
+                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN_X64}" "/tmp/release-latest/${LATEST_WIN_ARM64}" \
                 /tmp/release-latest/SHA256SUMS.txt /tmp/release-latest/bundle-manifest.json
               gh release edit latest -R "${REPO}" --notes "${LATEST_NOTES}"
             else
@@ -904,7 +1112,7 @@ jobs:
                 --target "${GITHUB_SHA}" \
                 --title "taut-ci-env latest (rolling desktop bundles)" \
                 --notes "${LATEST_NOTES}" \
-                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN}" \
+                "/tmp/release-latest/${LATEST_MAC}" "/tmp/release-latest/${LATEST_WIN_X64}" "/tmp/release-latest/${LATEST_WIN_ARM64}" \
                 /tmp/release-latest/SHA256SUMS.txt /tmp/release-latest/bundle-manifest.json
             fi
           fi
@@ -912,7 +1120,8 @@ jobs:
           {
             echo "### Published Desktop Prebuilt CI Bundles (\`${RELEASE_TAG}\`)"
             echo "- macOS ARM64: \`${MAC_ARC}\` (\`sha256:${MAC_SHA}\`, \`taut_cache_key=${MAC_KEY}\`)"
-            echo "- Windows x86_64: \`${WIN_ARC}\` (\`sha256:${WIN_SHA}\`, \`taut_cache_key=${WIN_KEY}\`)"
+            echo "- Windows x64 (slim): \`${WIN_X64_ARC}\` (\`sha256:${WIN_X64_SHA}\`, \`taut_cache_key=${WIN_X64_KEY}\`)"
+            echo "- Windows ARM64 (slim): \`${WIN_ARM64_ARC}\` (\`sha256:${WIN_ARM64_SHA}\`, \`taut_cache_key=${WIN_ARM64_KEY}\`)"
             if [ "${PUBLISH_LATEST}" = "true" ]; then
               echo "- Rolling \`latest\` release updated alongside \`${RELEASE_TAG}\`."
             fi

@@ -1,0 +1,124 @@
+name: Exclude Taut CI Paths from Windows Defender
+description: >
+  Fail-safe, cross-platform GitHub Actions composite helper that excludes high-churn CI temp,
+  tool-cache, workspace, LocalAppData, and short build/Z3 directories from Windows Defender
+  real-time scanning (`Add-MpPreference -ExclusionPath ... -ErrorAction SilentlyContinue`).
+  Strictly non-fatal when the runner lacks administrator privileges or Defender is unavailable,
+  and a zero-cost no-op on Linux/macOS runners so multi-OS matrix workflows can call it
+  unconditionally.
+
+inputs:
+  extra-paths:
+    description: >
+      Optional extra Windows paths to exclude (newline-, comma-, or semicolon-separated, e.g.
+      `C:\tc,C:\b`). Non-existent paths are accepted by Defender and excluded ahead of creation.
+    required: false
+    default: ''
+
+outputs:
+  applied:
+    description: >
+      `'true'` if `Add-MpPreference` applied exclusions on Windows, `'non-fatal-skip'` if
+      Defender/privileges were unavailable on Windows, or `'skipped'` on non-Windows runners.
+    value: ${{ steps.defender_win.outputs.applied || 'skipped' }}
+  excluded-paths:
+    description: Comma-separated list of deduplicated paths passed to `Add-MpPreference` on Windows.
+    value: ${{ steps.defender_win.outputs.excluded_paths || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Apply Windows Defender real-time scan exclusions (fail-safe, non-fatal)
+      id: defender_win
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        EXTRA_PATHS: ${{ inputs.extra-paths }}
+      run: |
+        $ErrorActionPreference = "Continue"
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+        $rawCandidates = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in @(
+          $env:RUNNER_TEMP,
+          $env:RUNNER_TOOL_CACHE,
+          $env:GITHUB_WORKSPACE,
+          $env:LOCALAPPDATA,
+          "C:\t",
+          "C:\taut-ci-z3"
+        )) {
+          if (-not [string]::IsNullOrWhiteSpace($p)) {
+            [void]$rawCandidates.Add($p.Trim())
+          }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($env:EXTRA_PATHS)) {
+          foreach ($tok in ($env:EXTRA_PATHS -split '[\r\n,;]+')) {
+            if (-not [string]::IsNullOrWhiteSpace($tok)) {
+              [void]$rawCandidates.Add($tok.Trim())
+            }
+          }
+        }
+
+        $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $paths = [System.Collections.Generic.List[string]]::new()
+        foreach ($cand in $rawCandidates) {
+          $norm = $cand.TrimEnd('\', '/')
+          if ($norm -match '^[A-Za-z]:$') {
+            $norm = "$norm\"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($norm) -and $seen.Add($norm)) {
+            [void]$paths.Add($norm)
+          }
+        }
+
+        $pathArray = $paths.ToArray()
+        $joined = ($pathArray -join ",")
+        $applied = "non-fatal-skip"
+        $reason = ""
+
+        if ($pathArray.Length -eq 0) {
+          $reason = "no candidate paths resolved"
+        } elseif (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+          $reason = "Add-MpPreference cmdlet unavailable on this runner"
+        } else {
+          $mpErr = $null
+          try {
+            Add-MpPreference -ExclusionPath $pathArray -ErrorAction SilentlyContinue -ErrorVariable mpErr
+            if (-not $mpErr -or $mpErr.Count -eq 0) {
+              $applied = "true"
+            } else {
+              # Retry individually so one unsupported/unprivileged path does not block valid exclusions.
+              $okCount = 0
+              foreach ($p in $pathArray) {
+                $singleErr = $null
+                try {
+                  Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue -ErrorVariable singleErr
+                  if (-not $singleErr -or $singleErr.Count -eq 0) {
+                    $okCount++
+                  }
+                } catch {}
+              }
+              if ($okCount -gt 0) {
+                $applied = "true"
+                $reason = "$okCount/$($pathArray.Length) paths applied"
+              } else {
+                $reason = ($mpErr[0].Exception.Message -replace '[\r\n]+', ' ').Trim()
+              }
+            }
+          } catch {
+            $reason = ($_.Exception.Message -replace '[\r\n]+', ' ').Trim()
+          }
+        }
+
+        $sw.Stop()
+        if ($applied -eq "true") {
+          $suffix = if ($reason) { " ($reason)" } else { "" }
+          Write-Host "Windows Defender exclusions applied$suffix in $($sw.ElapsedMilliseconds)ms: $joined"
+        } else {
+          Write-Host "Windows Defender exclusions skipped (non-fatal: $reason) in $($sw.ElapsedMilliseconds)ms"
+        }
+
+        "applied=$applied" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        "excluded_paths=$joined" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        exit 0

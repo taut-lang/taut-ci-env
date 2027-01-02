@@ -15,54 +15,85 @@ import std.os.fs
 import std.os.io
 import std.text
 
-pub pure fn is_lower_hex_str(s Text, want_len Int) Bool
+pub pure fn is_lower_hex_str(s Text, want_len int) bool
     requires want_len > 0
+    ensures result => s.len() == want_len
 {
     if s.len() != want_len {
         return false
     }
-    var i = 0
-    while i < want_len {
+    for i in 0..want_len {
         let b = s.byte_at(i)
         let is_digit = b >= 48 && b <= 57
         let is_hex = b >= 97 && b <= 102
         if !is_digit && !is_hex {
             return false
         }
-        i += 1
     }
     true
 }
 
-pub pure fn is_semver_tag(s Text) Bool {
+pub pure fn is_semver_tag(s Text) bool
+    ensures result => s.len() >= 6
+{
     if !s.starts_with("v") || s.len() < 6 {
         return false
     }
     var dots = 0
-    var i = 1
-    while i < s.len() {
+    var seg_len = 0
+    var in_pre = false
+    for i in 1..s.len() {
         let b = s.byte_at(i)
-        if b == 46 {
-            dots += 1
-        } else if b < 48 || b > 57 {
-            return false
+        if !in_pre {
+            if b == 45 {
+                if dots != 2 || seg_len == 0 {
+                    return false
+                }
+                in_pre = true
+                seg_len = 0
+            } else if b == 46 {
+                if seg_len == 0 {
+                    return false
+                }
+                dots += 1
+                seg_len = 0
+            } else if b >= 48 && b <= 57 {
+                seg_len += 1
+            } else {
+                return false
+            }
+        } else if b == 46 {
+            if seg_len == 0 {
+                return false
+            }
+            seg_len = 0
+        } else {
+            let is_digit = b >= 48 && b <= 57
+            let is_upper = b >= 65 && b <= 90
+            let is_lower = b >= 97 && b <= 122
+            let is_dash = b == 45
+            if !is_digit && !is_upper && !is_lower && !is_dash {
+                return false
+            }
+            seg_len += 1
         }
-        i += 1
     }
-    dots == 2
+    dots == 2 && seg_len > 0
 }
 
 pub record ToolArchivePin {
-    pub version             Text
-    pub repo                Text
-    pub amd64_archive       Text
-    pub amd64_sha256        Text
-    pub arm64_archive       Text
-    pub arm64_sha256        Text
-    pub macos_arm64_archive Text
-    pub macos_arm64_sha256  Text
-    pub windows_x64_archive Text
-    pub windows_x64_sha256  Text
+    pub version               Text
+    pub repo                  Text
+    pub amd64_archive         Text
+    pub amd64_sha256          Text
+    pub arm64_archive         Text
+    pub arm64_sha256          Text
+    pub macos_arm64_archive   Text
+    pub macos_arm64_sha256    Text
+    pub windows_x64_archive   Text
+    pub windows_x64_sha256    Text
+    pub windows_arm64_archive Text
+    pub windows_arm64_sha256  Text
 }
 
 pub record TautLeanPin {
@@ -78,13 +109,15 @@ pub record TautLeanPin {
 }
 
 pub record Z3Pin {
-    pub version             Text
-    pub release_tag         Text
-    pub repo                Text
-    pub macos_arm64_archive Text
-    pub macos_arm64_sha256  Text
-    pub windows_x64_archive Text
-    pub windows_x64_sha256  Text
+    pub version               Text
+    pub release_tag           Text
+    pub repo                  Text
+    pub macos_arm64_archive   Text
+    pub macos_arm64_sha256    Text
+    pub windows_x64_archive   Text
+    pub windows_x64_sha256    Text
+    pub windows_arm64_archive Text
+    pub windows_arm64_sha256  Text
 }
 
 pub record TautKitPin {
@@ -100,7 +133,7 @@ pub record LeanPin {
 }
 
 pub record EnvManifest {
-    pub schema_version Int
+    pub schema_version int
     pub image_repo     Text
     pub image_tag      Text
     pub bundle_repo    Text
@@ -141,7 +174,7 @@ pure fn require_object(obj json.JsonValue, key Text, ctx Text) Result[json.JsonV
 pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, Text] {
     let version = require_nonempty_str(obj, "version", ctx)?
     if !is_semver_tag(version) {
-        return Err(f"{ctx}: version '{version}' must be a vX.Y.Z tag")
+        return Err(f"{ctx}: version '{version}' must be a vX.Y.Z[-prerelease] tag")
     }
     let repo = require_nonempty_str(obj, "repo", ctx)?
     let amd64_archive = require_nonempty_str(obj, "amd64_archive", ctx)?
@@ -152,6 +185,8 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
     let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", ctx)?
     let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", ctx)?
     let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", ctx)?
+    let windows_arm64_archive = require_nonempty_str(obj, "windows_arm64_archive", ctx)?
+    let windows_arm64_sha256 = require_nonempty_str(obj, "windows_arm64_sha256", ctx)?
     if !is_lower_hex_str(amd64_sha256, 64) {
         return Err(f"{ctx}: amd64_sha256 must be 64 lowercase hex chars")
     }
@@ -164,13 +199,20 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
     if !is_lower_hex_str(windows_x64_sha256, 64) {
         return Err(f"{ctx}: windows_x64_sha256 must be 64 lowercase hex chars")
     }
+    if !is_lower_hex_str(windows_arm64_sha256, 64) {
+        return Err(f"{ctx}: windows_arm64_sha256 must be 64 lowercase hex chars")
+    }
     if !amd64_archive.contains(version) || !arm64_archive.contains(version)
         || !macos_arm64_archive.contains(version) || !windows_x64_archive.contains(version)
+        || !windows_arm64_archive.contains(version)
     {
         return Err(f"{ctx}: archive filenames must match version '{version}'")
     }
     if !windows_x64_archive.ends_with(".zip") {
         return Err(f"{ctx}: windows_x64_archive '{windows_x64_archive}' must be a .zip archive")
+    }
+    if !windows_arm64_archive.ends_with(".zip") {
+        return Err(f"{ctx}: windows_arm64_archive '{windows_arm64_archive}' must be a .zip archive")
     }
     Ok(ToolArchivePin {
             version,
@@ -183,6 +225,8 @@ pure fn parse_archive_pin(obj json.JsonValue, ctx Text) Result[ToolArchivePin, T
             macos_arm64_sha256,
             windows_x64_archive,
             windows_x64_sha256,
+            windows_arm64_archive,
+            windows_arm64_sha256,
     })
 }
 
@@ -194,14 +238,19 @@ pure fn parse_z3_pin(obj json.JsonValue) Result[Z3Pin, Text] {
     let macos_arm64_sha256 = require_nonempty_str(obj, "macos_arm64_sha256", "z3")?
     let windows_x64_archive = require_nonempty_str(obj, "windows_x64_archive", "z3")?
     let windows_x64_sha256 = require_nonempty_str(obj, "windows_x64_sha256", "z3")?
+    let windows_arm64_archive = require_nonempty_str(obj, "windows_arm64_archive", "z3")?
+    let windows_arm64_sha256 = require_nonempty_str(obj, "windows_arm64_sha256", "z3")?
     if !is_lower_hex_str(macos_arm64_sha256, 64) {
         return Err("z3: macos_arm64_sha256 must be 64 lowercase hex chars")
     }
     if !is_lower_hex_str(windows_x64_sha256, 64) {
         return Err("z3: windows_x64_sha256 must be 64 lowercase hex chars")
     }
+    if !is_lower_hex_str(windows_arm64_sha256, 64) {
+        return Err("z3: windows_arm64_sha256 must be 64 lowercase hex chars")
+    }
     if !release_tag.contains(version) || !macos_arm64_archive.contains(version)
-        || !windows_x64_archive.contains(version)
+        || !windows_x64_archive.contains(version) || !windows_arm64_archive.contains(version)
     {
         return Err(f"z3: release_tag and archives must match version '{version}'")
     }
@@ -213,6 +262,8 @@ pure fn parse_z3_pin(obj json.JsonValue) Result[Z3Pin, Text] {
             macos_arm64_sha256,
             windows_x64_archive,
             windows_x64_sha256,
+            windows_arm64_archive,
+            windows_arm64_sha256,
     })
 }
 
@@ -243,7 +294,9 @@ pure fn extract_yaml_on_block(workflow Text) Text {
 }
 
 impl EnvManifest {
-    pub pure fn parse(raw Text) Result[EnvManifest, Text] {
+    pub pure fn parse(raw Text) Result[EnvManifest, Text]
+        ensures match result { Ok(m) => m.schema_version == 1, Err(_) => true }
+    {
         let root = match json.JsonValue.parse(raw) {
             Ok(v) => v
             Err(e) => {
@@ -357,7 +410,9 @@ impl EnvManifest {
         })
     }
 
-    pub pure fn check_dockerfile_sync(self, dockerfile Text) List[Text] {
+    pub pure fn check_dockerfile_sync(self, dockerfile Text) List[Text]
+        ensures result.len() >= 0
+    {
         var errs List[Text] = []
         let required_lines = [
             f"ARG UBUNTU_BASE={self.ubuntu_base}",
@@ -383,6 +438,8 @@ impl EnvManifest {
         let required_tokens = [
             "sha256sum -c -",
             "--prewarm-std-cache",
+            "precompile-std",
+            "tautpkg",
             "qemu-system-aarch64",
             "qemu-system-riscv64",
             "qemu-system-x86",
@@ -399,10 +456,17 @@ impl EnvManifest {
                 errs.push(f"Dockerfile missing required component `{tok}`")
             }
         }
+        if dockerfile.contains("test -n \"${TAUTC_STAGE0_BIN}\"")
+            || dockerfile.contains("test -x \"${TAUT_CI_ENV_PREFIX}/bin/tautc-stage0\"")
+        {
+            errs.push("Dockerfile policy violation: tautc-stage0 must remain optional (absent in v0.9.0-next.1+)")
+        }
         errs
     }
 
-    pub pure fn check_workflow_sync(self, workflow Text) List[Text] {
+    pub pure fn check_workflow_sync(self, workflow Text) List[Text]
+        ensures result.len() >= 0
+    {
         var errs List[Text] = []
         if workflow.contains("macos-") {
             errs.push("Workflow policy violation: macos-* runners are forbidden in build-images.yml")
@@ -424,6 +488,7 @@ impl EnvManifest {
             "clang --version",
             "qemu-system-aarch64 --version",
             "qemu-system-x86_64 --version",
+            "tautpkg",
             self.taut_kit.commit_sha,
         ]
         for _, needle in required {
@@ -434,7 +499,9 @@ impl EnvManifest {
         errs
     }
 
-    pub pure fn check_desktop_workflow_sync(self, workflow Text) List[Text] {
+    pub pure fn check_desktop_workflow_sync(self, workflow Text) List[Text]
+        ensures result.len() >= 0
+    {
         var errs List[Text] = []
         let on_block = extract_yaml_on_block(workflow)
         if on_block.is_empty() {
@@ -466,14 +533,21 @@ impl EnvManifest {
         let required = [
             "macos-latest",
             "windows-2025",
+            "windows-11-arm",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "./actions/windows-defender-exclude",
+            "slim-flat-v1",
+            "Assert-SlimWindowsBundle",
             "SHA256SUMS.txt",
             "bundle-manifest.json",
             "shasum -a 256",
             "Get-FileHash",
             "sha256sum -c",
             "--prewarm-std-cache",
+            "precompile-std",
+            "tautpkg",
             "taut_cache_key",
             "libkova.dylib",
             "kova.dll",
@@ -484,11 +558,14 @@ impl EnvManifest {
             ".bundle_tag",
             ".taut.macos_arm64_sha256",
             ".taut.windows_x64_sha256",
+            ".taut.windows_arm64_sha256",
             ".kova.macos_arm64_sha256",
             ".kova.windows_x64_sha256",
+            ".kova.windows_arm64_sha256",
             ".taut_lean.macos_arm64_sha256",
             ".z3.macos_arm64_sha256",
             ".z3.windows_x64_sha256",
+            ".z3.windows_arm64_sha256",
             ".taut_kit.commit_sha",
             self.taut_kit.commit_sha,
         ]
@@ -497,11 +574,52 @@ impl EnvManifest {
                 errs.push(f"Desktop workflow sync failure: missing `{needle}`")
             }
         }
+        if workflow.contains("pub fn main() Int") {
+            errs.push("Desktop workflow policy violation: smoke test must not use retired D-90 `pub fn main() Int`")
+        }
+        if workflow.contains("test -x \"${U}/bin/tautc-stage0\"")
+            || workflow.contains("\"bin\\tautc-stage0.exe\"")
+        {
+            errs.push("Desktop workflow policy violation: tautc-stage0 must remain optional (absent in v0.9.0-next.1+)")
+        }
+        if workflow.contains("$Stage\\lib\\kova.lib") || workflow.contains("$Stage\\include\\kova.h")
+            || workflow.contains("$Stage\\bin\\tautc-pure.exe")
+        {
+            errs.push("Desktop workflow policy violation: slim Windows bundle must not copy static kova.lib, kova.h, or duplicate tautc-pure.exe")
+        }
+        errs
+    }
+
+    pub pure fn check_windows_defender_action(action_yml Text) List[Text]
+        ensures result.len() >= 0
+    {
+        var errs List[Text] = []
+        let required = [
+            "using: composite",
+            "runner.os == 'Windows'",
+            "Add-MpPreference",
+            "-ExclusionPath",
+            "-ErrorAction SilentlyContinue",
+            "RUNNER_TEMP",
+            "RUNNER_TOOL_CACHE",
+            "GITHUB_WORKSPACE",
+            "LOCALAPPDATA",
+            "C:\\t",
+            "C:\\taut-ci-z3",
+            "exit 0",
+        ]
+        for _, needle in required {
+            if !action_yml.contains(needle) {
+                errs.push(f"Windows Defender action sync failure: missing `{needle}`")
+            }
+        }
         errs
     }
 }
 
-pub pure fn scan_firewall_text(path Text, content Text) Option[Text] {
+pub pure fn scan_firewall_text(path Text, content Text) Option[Text]
+    ensures match result { Some(msg) => msg.len() >= 0, None => true }
+{
     let local_home = "/" ++ "Users/"
     let priv_repo = "taut-" ++ "comms"
     let tok_ghp = "ghp" ++ "_"
@@ -528,7 +646,9 @@ impl RepoValidator {
         RepoValidator { root_dir }
     }
 
-    fn walk_and_audit(self, dir Text, inout errs List[Text]) {
+    fn walk_and_audit(self, dir Text, inout errs List[Text])
+        ensures errs.len() >= 0
+    {
         let entries = fs.read_dir(dir)
         for _, name in entries {
             if name.match("." | ".." | ".git" | "build" | ".taut") {
@@ -556,21 +676,21 @@ impl RepoValidator {
         }
     }
 
-    pub fn validate_all(self) Result[EnvManifest, List[Text]] {
+    pub fn validate_all(self) Result[EnvManifest, List[Text]]
+        ensures match result { Ok(_) => true, Err(es) => es.len() > 0 }
+    {
         var errs List[Text] = []
         let versions_path = f"{self.root_dir}/versions.json"
         let raw_versions = match fs.read(versions_path) {
             Ok(s) => s
             Err(e) => {
-                errs.push(f"cannot read `{versions_path}`: {e.message()}")
-                return Err(errs)
+                return Err([f"cannot read `{versions_path}`: {e.message()}"])
             }
         }
         let manifest = match EnvManifest.parse(raw_versions) {
             Ok(m) => m
             Err(msg) => {
-                errs.push(msg)
-                return Err(errs)
+                return Err([msg])
             }
         }
 
@@ -613,6 +733,19 @@ impl RepoValidator {
             }
         }
 
+        let defender_action_path = f"{self.root_dir}/actions/windows-defender-exclude/action.yml"
+        match fs.read(defender_action_path) {
+            Ok(act) => {
+                let a_errs = EnvManifest.check_windows_defender_action(act)
+                for _, e in a_errs {
+                    errs.push(e)
+                }
+            }
+            Err(e) => {
+                errs.push(f"cannot read `{defender_action_path}`: {e.message()}")
+            }
+        }
+
         let readme_path = f"{self.root_dir}/README.md"
         match fs.read(readme_path) {
             Ok(rd) => {
@@ -636,7 +769,9 @@ impl RepoValidator {
     }
 }
 
-pub fn main() Int {
+pub fn main() int
+    ensures result == 0 || result == 1
+{
     let argv = args.program_args()
     var root_dir = "."
     var i = 0
